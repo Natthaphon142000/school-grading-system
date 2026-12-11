@@ -17,7 +17,7 @@ function moduleErrorHtml(mods) {
     ${LOAD_ERRORS.length ? `<div class="text-xs bg-slate-50 rounded-xl p-3 font-mono text-rose-700">${LOAD_ERRORS.map(esc).join('<br>')}</div>` : ''}</div>`;
 }
 /* =====================================================================
-- JS_Core — State, API + Smart Cache, UI helpers, Login, App shell, Grade engine, Excel I/O
+- JS_Core — State, Hybrid API (GAS + GitHub Pages) + Smart Cache, UI helpers, Login, App shell, Grade engine, Excel I/O
 - ===================================================================== */
 const S = { token: null, user: null, settings: {}, terms: [], subjects: [], teachers: [], consts: {},
             termId: '', view: '', params: {}, guard: null, pub: null, students: null };
@@ -152,27 +152,50 @@ function api(action, payload, opt = {}) {
     if (_inflight.has(key)) return _inflight.get(key);
   }
 
-  const req = new Promise((resolve, reject) => {
-    if (!(window.google && google.script && google.script.run)) {
-      return reject(new Error('กรุณาเปิดผ่าน URL ของ Web App (Google Apps Script)'));
+  const handleResult = (o, resolve, reject) => {
+    if (o && o.ok) {
+      if (useCache) _setCache(key, o.data, ttl);
+      if (API_INVALIDATE_MAP[action]) clearApiCache(API_INVALIDATE_MAP[action]);
+      return resolve(o.data);
     }
-    google.script.run
-      .withSuccessHandler(r => {
-        let o; try { o = JSON.parse(r); } catch (e) { return reject(new Error('ข้อมูลตอบกลับไม่ถูกต้อง')); }
-        if (o.ok) {
-          if (useCache) _setCache(key, o.data, ttl);
-          if (API_INVALIDATE_MAP[action]) clearApiCache(API_INVALIDATE_MAP[action]);
-          return resolve(o.data);
-        }
-        if (o.error === 'SESSION_EXPIRED') {
-          clearApiCache(['*']);
-          sessionExpired();
-          return reject(new Error('หมดเวลาการใช้งาน กรุณาเข้าสู่ระบบใหม่'));
-        }
-        reject(new Error(o.error));
-      })
-      .withFailureHandler(e => reject(new Error((e && e.message) || String(e))))
-      .api(action, payload || {}, S.token || '');
+    if (o && o.error === 'SESSION_EXPIRED') {
+      clearApiCache(['*']);
+      sessionExpired();
+      return reject(new Error('หมดเวลาการใช้งาน กรุณาเข้าสู่ระบบใหม่'));
+    }
+    reject(new Error((o && o.error) || 'เกิดข้อผิดพลาดในการเชื่อมต่อ'));
+  };
+
+  const req = new Promise((resolve, reject) => {
+    // 1. กรณีรันบน Google Apps Script โดยตรง
+    if (window.google && google.script && google.script.run) {
+      google.script.run
+        .withSuccessHandler(r => {
+          let o; try { o = JSON.parse(r); } catch (e) { return reject(new Error('ข้อมูลตอบกลับไม่ถูกต้อง')); }
+          handleResult(o, resolve, reject);
+        })
+        .withFailureHandler(e => reject(new Error((e && e.message) || String(e))))
+        .api(action, payload || {}, S.token || '');
+      return;
+    }
+
+    // 2. กรณีรันบน GitHub Pages / เว็บภายนอก (ยิง fetch ไปหา window.SGMS_API_URL)
+    const apiUrl = (window.SGMS_API_URL || '').trim();
+    if (!apiUrl) {
+      return reject(new Error('ไม่พบ SGMS_API_URL ในไฟล์ config.js และไม่ได้เปิดผ่าน Web App'));
+    }
+
+    fetch(apiUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: action, payload: payload || {}, token: S.token || '' })
+    })
+    .then(res => {
+      if (!res.ok) throw new Error(`HTTP Error ${res.status}`);
+      return res.json();
+    })
+    .then(o => handleResult(o, resolve, reject))
+    .catch(err => reject(new Error(err.message || 'เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ')));
   }).finally(() => {
     _inflight.delete(key);
   });
@@ -263,7 +286,7 @@ function icon(n, cls = 'w-5 h-5') {
 }
 
 /* ---------------- formatters ---------------- */
-const TH_MONTHS = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+const TH_MONTHS = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษายน', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
 function todayISO() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
 function thDate(iso, short) {
   if (!iso) return '-';
@@ -462,7 +485,7 @@ function closeDrawer() { const sb = $('#sidebar'); if (sb) { sb.classList.add('-
 /* ---------------- Boot / Login / Shell ---------------- */
 async function boot() {
   try { S.pub = await api('portalInit'); S.settings = Object.assign({}, S.pub.settings); }
-  catch (e) { $('#app').innerHTML = `<div class="p-8 text-center text-rose-600">${esc(e.message)}<div class="text-sm text-slate-500 mt-2">ตรวจสอบว่าได้รันฟังก์ชัน setup() แล้ว</div></div>`; return; }
+  catch (e) { $('#app').innerHTML = `<div class="p-8 text-center text-rose-600">${esc(e.message)}<div class="text-sm text-slate-500 mt-2">ตรวจสอบว่าได้ตั้งค่า SGMS_API_URL และรันฟังก์ชัน setup() แล้ว</div></div>`; return; }
   S.token = store('sgms_token');
   if (S.token) {
     try { await loadBootstrap(); renderShell(); return go(isAdmin() ? 'a_dash' : 't_home'); }
@@ -528,7 +551,7 @@ function renderLogin(tab = 'staff') {
       renderShell();
       await go(isAdmin() ? 'a_dash' : 't_home');
       if (r.user.must_change) changePasswordModal(true);
-    } catch (err) { }
+    } catch (err) { /* แจ้งแล้ว */ }
   };
 }
 function renderShell() {
