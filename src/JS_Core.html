@@ -17,8 +17,8 @@ function moduleErrorHtml(mods) {
     ${LOAD_ERRORS.length ? `<div class="text-xs bg-slate-50 rounded-xl p-3 font-mono text-rose-700">${LOAD_ERRORS.map(esc).join('<br>')}</div>` : ''}</div>`;
 }
 /* =====================================================================
- * JS_Core — State, API, UI helpers, Login, App shell, Grade engine, Excel I/O
- * ===================================================================== */
+- JS_Core — State, API + Smart Cache, UI helpers, Login, App shell, Grade engine, Excel I/O
+- ===================================================================== */
 const S = { token: null, user: null, settings: {}, terms: [], subjects: [], teachers: [], consts: {},
             termId: '', view: '', params: {}, guard: null, pub: null, students: null };
 const VIEWS = {};
@@ -34,49 +34,151 @@ const ACTIVE_STATUSES = ['กำลังศึกษา', 'ย้ายเข�
 const GRADE_LEVELS = ['อ.1', 'อ.2', 'อ.3', 'ป.1', 'ป.2', 'ป.3', 'ป.4', 'ป.5', 'ป.6', 'ม.1', 'ม.2', 'ม.3', 'ม.4', 'ม.5', 'ม.6'];
 const LEARNING_AREAS = ['ภาษาไทย', 'คณิตศาสตร์', 'วิทยาศาสตร์และเทคโนโลยี', 'สังคมศึกษา ศาสนาและวัฒนธรรม', 'สุขศึกษาและพลศึกษา', 'ศิลปะ', 'การงานอาชีพ', 'ภาษาต่างประเทศ', 'อื่น ๆ'];
 
-/* ---------------- storage / API ---------------- */
+/* ---------------- storage / API + Smart Cache ---------------- */
 function store(k, v) {
   try {
     if (v === undefined) return localStorage.getItem(k);
     if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v);
   } catch (e) { return null; }
 }
-/* ---------------- โหมดการทำงาน ----------------
- * 1) เปิดผ่าน URL ของ Apps Script Web App → เรียก google.script.run
- * 2) เปิดจาก GitHub Pages / เว็บอื่น → เรียก Web App ผ่าน fetch (doPost) โดยใช้ URL จาก config.js หรือที่ตั้งไว้ในเบราว์เซอร์ */
-const IN_GAS = !!(window.google && google.script && google.script.run);
-const API_URL_RE = /^https:\/\/script\.google\.com\/(a\/[^/]+\/)?macros\/s\/[\w-]+\/exec$/;
-function apiUrl() {
-  const cfg = String(window.SGMS_API_URL || '').trim();
-  if (API_URL_RE.test(cfg)) return cfg;
-  const saved = String(store('sgms_api_url') || '').trim();
-  return API_URL_RE.test(saved) ? saved : '';
+
+const API_CACHE_TTL = {
+  bootstrap:     5 * 60 * 1000,
+  adminStats:    2 * 60 * 1000,
+  myWork:        2 * 60 * 1000,
+  listStudents:  3 * 60 * 1000,
+  listUsers:     3 * 60 * 1000,
+  getGradebook:  1 * 60 * 1000,
+  getAttendance: 1 * 60 * 1000,
+  getHomeroom:   2 * 60 * 1000,
+  getSettings:   5 * 60 * 1000,
+  listAudit:     1 * 60 * 1000
+};
+
+const API_INVALIDATE_MAP = {
+  saveTerm:         ['bootstrap', 'adminStats'],
+  setTermState:     ['bootstrap', 'adminStats', 'myWork', 'getGradebook', 'getHomeroom'],
+  deleteTerm:       ['bootstrap', 'adminStats'],
+  copyAssignments:  ['adminStats', 'myWork'],
+  saveSubject:      ['bootstrap', 'adminStats', 'myWork', 'getGradebook'],
+  deleteSubject:    ['bootstrap', 'adminStats'],
+  importSubjects:   ['bootstrap', 'adminStats', 'myWork', 'getGradebook'],
+  saveAssignments:  ['adminStats', 'myWork'],
+  deleteAssignment: ['adminStats', 'myWork'],
+  saveHomeroom:     ['adminStats', 'myWork'],
+  deleteHomeroom:   ['adminStats', 'myWork'],
+
+  saveStudent:      ['listStudents', 'adminStats', 'myWork', 'getGradebook', 'getHomeroom', 'getAttendance'],
+  deleteStudent:    ['listStudents', 'adminStats'],
+  setStudentStatus: ['listStudents', 'adminStats', 'myWork', 'getGradebook', 'getHomeroom', 'getAttendance'],
+  importStudents:   ['listStudents', 'adminStats', 'myWork', 'getGradebook', 'getHomeroom', 'getAttendance'],
+  saveUser:         ['listUsers', 'bootstrap', 'adminStats', 'myWork'],
+  deleteUser:       ['listUsers', 'bootstrap', 'adminStats'],
+  resetPassword:    ['listUsers'],
+  importUsers:      ['listUsers', 'bootstrap', 'adminStats'],
+
+  saveScoreItems:   ['getGradebook', 'myWork', 'adminStats'],
+  saveScores:       ['getGradebook', 'myWork', 'adminStats'],
+  saveRemedial:     ['getGradebook', 'myWork'],
+  saveEvaluation:   ['getGradebook', 'myWork', 'adminStats'],
+  saveAttendance:   ['getAttendance', 'getGradebook', 'getHomeroom'],
+  deleteAttendance: ['getAttendance', 'getGradebook', 'getHomeroom'],
+  saveHealth:       ['getHomeroom'],
+  saveActivities:   ['getHomeroom'],
+  saveComments:     ['getHomeroom'],
+
+  saveSettings:     ['getSettings', 'bootstrap', 'getGradebook', 'getAttendance'],
+  logout:           ['*']
+};
+
+const _memCache = new Map();
+const _inflight = new Map();
+
+function _apiKey(action, payload) {
+  const tok = S.token ? S.token.slice(-8) : 'pub';
+  return `sgms_c:${tok}:${action}:${JSON.stringify(payload || {})}`;
 }
-function handleApiResult(o, resolve, reject) {
-  if (o.ok) return resolve(o.data);
-  if (o.error === 'SESSION_EXPIRED') { sessionExpired(); return reject(new Error('หมดเวลาการใช้งาน กรุณาเข้าสู่ระบบใหม่')); }
-  reject(new Error(o.error));
+
+function _getCache(key) {
+  const now = Date.now();
+  if (_memCache.has(key)) {
+    const item = _memCache.get(key);
+    if (item.exp > now) return item.data;
+    _memCache.delete(key);
+  }
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (raw) {
+      const item = JSON.parse(raw);
+      if (item.exp > now) { _memCache.set(key, item); return item.data; }
+      sessionStorage.removeItem(key);
+    }
+  } catch (e) {}
+  return undefined;
 }
-function api(action, payload) {
-  return new Promise((resolve, reject) => {
-    if (!IN_GAS) {
-      const url = apiUrl();
-      if (!url) return reject(new Error('ยังไม่ได้ตั้งค่า URL ของ Apps Script Web App'));
-      // text/plain = simple request ไม่ต้องมี CORS preflight (Apps Script ไม่รองรับ OPTIONS)
-      return fetch(url, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action, payload: payload || {}, token: S.token || '' }) })
-        .then(r => { if (!r.ok) throw new Error('เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ (HTTP ' + r.status + ')'); return r.text(); })
-        .then(t => { let o; try { o = JSON.parse(t); } catch (e) { throw new Error('ข้อมูลตอบกลับไม่ถูกต้อง — ตรวจว่า Web App ตั้ง "ผู้ที่มีสิทธิ์เข้าถึง: ทุกคน" และ Deploy เวอร์ชันล่าสุดแล้ว'); } handleApiResult(o, resolve, reject); })
-        .catch(e => reject(e instanceof TypeError ? new Error('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — ตรวจอินเทอร์เน็ต หรือ URL ของ Web App') : e));
+
+function _setCache(key, data, ttl) {
+  const item = { exp: Date.now() + ttl, data };
+  _memCache.set(key, item);
+  try { sessionStorage.setItem(key, JSON.stringify(item)); }
+  catch (e) { clearApiCache(); try { sessionStorage.setItem(key, JSON.stringify(item)); } catch (_) {} }
+}
+
+function clearApiCache(actions = ['*']) {
+  const all = actions.includes('*');
+  for (const k of _memCache.keys()) {
+    if (all || actions.some(a => k.includes(`:${a}:`))) _memCache.delete(k);
+  }
+  try {
+    const del = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith('sgms_c:') && (all || actions.some(a => k.includes(`:${a}:`)))) del.push(k);
+    }
+    del.forEach(k => sessionStorage.removeItem(k));
+  } catch (e) {}
+}
+
+function api(action, payload, opt = {}) {
+  const ttl = API_CACHE_TTL[action];
+  const useCache = Boolean(ttl) && !opt.noCache;
+  const key = _apiKey(action, payload);
+
+  if (useCache) {
+    const hit = _getCache(key);
+    if (hit !== undefined) {
+      return Promise.resolve(typeof structuredClone === 'function' ? structuredClone(hit) : JSON.parse(JSON.stringify(hit)));
+    }
+    if (_inflight.has(key)) return _inflight.get(key);
+  }
+
+  const req = new Promise((resolve, reject) => {
+    if (!(window.google && google.script && google.script.run)) {
+      return reject(new Error('กรุณาเปิดผ่าน URL ของ Web App (Google Apps Script)'));
     }
     google.script.run
       .withSuccessHandler(r => {
         let o; try { o = JSON.parse(r); } catch (e) { return reject(new Error('ข้อมูลตอบกลับไม่ถูกต้อง')); }
-        handleApiResult(o, resolve, reject);
+        if (o.ok) {
+          if (useCache) _setCache(key, o.data, ttl);
+          if (API_INVALIDATE_MAP[action]) clearApiCache(API_INVALIDATE_MAP[action]);
+          return resolve(o.data);
+        }
+        if (o.error === 'SESSION_EXPIRED') {
+          clearApiCache(['*']);
+          sessionExpired();
+          return reject(new Error('หมดเวลาการใช้งาน กรุณาเข้าสู่ระบบใหม่'));
+        }
+        reject(new Error(o.error));
       })
       .withFailureHandler(e => reject(new Error((e && e.message) || String(e))))
       .api(action, payload || {}, S.token || '');
+  }).finally(() => {
+    _inflight.delete(key);
   });
+
+  if (useCache) _inflight.set(key, req);
+  return req;
 }
 
 /* ---------------- DOM helpers ---------------- */
@@ -241,7 +343,7 @@ function normGender(v, prefix) {
   if (/^(เด็กหญิง|ด\.ญ\.|นางสาว|นาง|น\.ส\.)/.test(p)) return 'หญิง';
   return v ? String(v) : '';
 }
-function normDate(v) {   // → dd/mm/yyyy (พ.ศ.)
+function normDate(v) {
   if (v === '' || v == null) return '';
   let d, m, y;
   if (v instanceof Date && !isNaN(v)) { d = v.getDate(); m = v.getMonth() + 1; y = v.getFullYear(); }
@@ -262,21 +364,18 @@ function ageMonths(birth, atISO) {
 }
 
 /* ---------------- Excel / CSV ---------------- */
-/** อ่านไฟล์ Excel/CSV → { headers, rows[] } (หาแถวหัวตารางอัตโนมัติ) */
 function readSheetFile(file, mustHave = ['ชื่อ']) {
   return new Promise((resolve, reject) => {
     if (!window.XLSX) return reject(new Error('โหลดไลบรารีอ่าน Excel ไม่สำเร็จ'));
     const fr = new FileReader();
     fr.onload = e => {
       try {
-        // CSV: อ่านเป็นข้อความล้วน (raw) — ป้องกันไลบรารีตีความวันที่ วว/ดด/ปปปป เป็น ดด/วว และตัดเลข 13 หลัก
         const isCsv = /\.(csv|txt)$/i.test(file.name || '');
         const wb = XLSX.read(new Uint8Array(e.target.result), isCsv ? { type: 'array', raw: true, codepage: 65001 } : { type: 'array', cellDates: true, codepage: 874 });
         const ws = wb.Sheets[wb.SheetNames[0]];
         const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
         let hi = aoa.findIndex((r, i) => i < 15 && mustHave.every(k => r.some(c => String(c).replace(/\s/g, '').includes(k))));
         if (hi < 0) hi = 0;
-        // หัวคอลัมน์ซ้ำ (เช่น DMC มี "เลขประจำตัวนักเรียน" 2 คอลัมน์) → เติม (2), (3) ไม่ให้ข้อมูลทับกัน
         const seenH = {};
         const headers = aoa[hi].map(h => { const k = String(h).trim(); if (!k) return ''; seenH[k] = (seenH[k] || 0) + 1; return seenH[k] > 1 ? `${k} (${seenH[k]})` : k; });
         const rows = aoa.slice(hi + 1).filter(r => r.some(c => String(c).trim() !== '')).map((r, i) => {
@@ -289,7 +388,6 @@ function readSheetFile(file, mustHave = ['ชื่อ']) {
     fr.readAsArrayBuffer(file);
   });
 }
-/** จับคู่หัวคอลัมน์กับฟิลด์ตามรายการชื่อแทน (exact ก่อน แล้วค่อย contains) */
 function mapHeaders(headers, aliases) {
   const norm = s => String(s).replace(/[\s()]/g, '').toLowerCase(), used = new Set(), map = {};
   Object.keys(aliases).forEach(f => {
@@ -298,13 +396,11 @@ function mapHeaders(headers, aliases) {
   });
   Object.keys(aliases).forEach(f => {
     if (map[f]) return;
-    // ขึ้นต้นด้วยชื่อแทนเท่านั้น และไม่ใช้คอลัมน์ข้อมูลผู้ปกครอง/โรงเรียน (กัน "บ้านเลขที่" ไปเป็น "เลขที่")
     const h = headers.find(h => !used.has(h) && !/ผู้ปกครอง|บิดา|มารดา|โรงเรียน/.test(h) && aliases[f].some(a => norm(a).length > 2 && norm(h).startsWith(norm(a))));
     if (h) { map[f] = h; used.add(h); }
   });
   return map;
 }
-/** หาคอลัมน์เลขประจำตัวประชาชนจากเนื้อข้อมูล (≥ 80% เป็นเลข 13 หลัก) เผื่อหัวคอลัมน์ตั้งชื่อไม่ตรง */
 function detectCitizenColumn(headers, rows) {
   let best = null, bestR = 0;
   const sample = rows.slice(0, 200);
@@ -319,7 +415,7 @@ function detectCitizenColumn(headers, rows) {
 function exportXlsx(aoa, filename, sheetName = 'Sheet1', opt = {}) {
   if (!window.XLSX) return toast('ไม่พบไลบรารี Excel', 'err');
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-  if (opt.textCols) {   // บังคับเป็นข้อความ (เช่น เลขประจำตัวประชาชน)
+  if (opt.textCols) {
     const rng = XLSX.utils.decode_range(ws['!ref']);
     for (let R = 1; R <= rng.e.r; R++) opt.textCols.forEach(C => { const a = XLSX.utils.encode_cell({ r: R, c: C }); if (ws[a]) { ws[a].t = 's'; ws[a].v = String(ws[a].v); ws[a].z = '@'; } });
   }
@@ -328,7 +424,6 @@ function exportXlsx(aoa, filename, sheetName = 'Sheet1', opt = {}) {
   XLSX.writeFile(wb, filename);
 }
 function exportCsv(aoa, filename, opt = {}) {
-  // opt.quoteSpaces: ใส่ "" ให้ข้อความที่มีช่องว่าง (รูปแบบเดียวกับไฟล์ SchoolMIS) · opt.eol: ตัวขึ้นบรรทัด
   const need = s => /[",\n\r]/.test(s) || (opt.quoteSpaces && / /.test(s));
   const csv = aoa.map(r => r.map(c => { const s = String(c == null ? '' : c); return need(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(',')).join(opt.eol || '\r\n');
   const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' });
@@ -354,7 +449,6 @@ async function go(view, params = {}) {
   const base = view.startsWith('t_') && !NAV[S.user.role].some(n => n.id === view) ? 't_home' : view;
   $$('[data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === view || b.dataset.nav === base));
   closeDrawer();
-  // สร้าง element ใหม่ทุกครั้ง เพื่อล้าง event listener ของหน้าก่อน
   const old = $('#view'), el = old.cloneNode(false); old.replaceWith(el);
   el.innerHTML = skeleton();
   window.scrollTo(0, 0);
@@ -366,26 +460,9 @@ async function go(view, params = {}) {
 function closeDrawer() { const sb = $('#sidebar'); if (sb) { sb.classList.add('-translate-x-full'); $('#backdrop').classList.add('hidden'); } }
 
 /* ---------------- Boot / Login / Shell ---------------- */
-/** หน้าตั้งค่าครั้งแรกเมื่อเปิดจาก GitHub Pages แต่ยังไม่ระบุ URL ของ Web App ใน config.js */
-function renderApiSetup(err) {
-  $('#app').innerHTML = `<div class="min-h-screen grid place-items-center p-5"><div class="card p-6 w-full max-w-lg space-y-4">
-    <div class="flex items-center gap-3">${logoImg('', 'h-11 w-11')}<div><div class="font-bold text-lg">เชื่อมต่อระบบงานทะเบียนและวัดผล</div><div class="text-sm text-slate-500">ระบุ URL ของ Google Apps Script Web App</div></div></div>
-    ${err ? `<div class="rounded-xl bg-rose-50 text-rose-700 text-sm px-3 py-2">${esc(err)}</div>` : ''}
-    <div><label class="label">Web App URL (ลงท้ายด้วย /exec)</label><input id="apiIn" class="input" placeholder="https://script.google.com/macros/s/xxxx/exec" value="${esc(store('sgms_api_url') || '')}"></div>
-    <button class="btn w-full" id="apiGo">เชื่อมต่อ</button>
-    <p class="text-xs text-slate-500">ค่านี้จะถูกจำไว้ในเบราว์เซอร์นี้เท่านั้น · ผู้ดูแลควรใส่ URL ในไฟล์ <code>docs/config.js</code> ของ repository เพื่อให้ครูและนักเรียนทุกคนเข้าใช้ได้ทันที</p></div></div>`;
-  $('#apiGo').onclick = () => {
-    const v = $('#apiIn').value.trim();
-    if (!API_URL_RE.test(v)) return toast('URL ไม่ถูกต้อง ต้องอยู่ในรูป https://script.google.com/macros/s/.../exec', 'err');
-    store('sgms_api_url', v); boot();
-  };
-}
 async function boot() {
-  if (!IN_GAS && !apiUrl()) return renderApiSetup();
   try { S.pub = await api('portalInit'); S.settings = Object.assign({}, S.pub.settings); }
-  catch (e) {
-    if (!IN_GAS && !API_URL_RE.test(String(window.SGMS_API_URL || ''))) return renderApiSetup(e.message);
-    $('#app').innerHTML = `<div class="p-8 text-center text-rose-600">${esc(e.message)}<div class="text-sm text-slate-500 mt-2">ตรวจสอบว่าได้รันฟังก์ชัน setup() และ Deploy Web App แบบ "ทุกคน" แล้ว</div></div>`; return; }
+  catch (e) { $('#app').innerHTML = `<div class="p-8 text-center text-rose-600">${esc(e.message)}<div class="text-sm text-slate-500 mt-2">ตรวจสอบว่าได้รันฟังก์ชัน setup() แล้ว</div></div>`; return; }
   S.token = store('sgms_token');
   if (S.token) {
     try { await loadBootstrap(); renderShell(); return go(isAdmin() ? 'a_dash' : 't_home'); }
@@ -451,7 +528,7 @@ function renderLogin(tab = 'staff') {
       renderShell();
       await go(isAdmin() ? 'a_dash' : 't_home');
       if (r.user.must_change) changePasswordModal(true);
-    } catch (err) { /* แจ้งแล้ว */ }
+    } catch (err) { }
   };
 }
 function renderShell() {
@@ -495,6 +572,13 @@ function renderShell() {
     S.token = null; store('sgms_token', null); renderLogin();
   };
   $('#btnPw').onclick = () => changePasswordModal(false);
+
+  // ดึงข้อมูลหลักล่วงหน้าในเบื้องหลัง (ช่วยให้เปิดเมนูแรกเร็วขึ้น)
+  if (isAdmin()) {
+    setTimeout(() => { api('listUsers').catch(() => {}); api('listStudents').catch(() => {}); }, 400);
+  } else if (S.termId) {
+    setTimeout(() => { api('myWork', { term_id: S.termId }).catch(() => {}); }, 400);
+  }
 }
 function refreshTermSelect() {
   const el = $('#termSel'); if (!el) return;
