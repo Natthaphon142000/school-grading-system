@@ -1,0 +1,212 @@
+<script>
+/* =====================================================================
+ * JS_Print — เอกสาร ปพ.5 (ครูผู้สอน) / ปพ.6 (ครูประจำชั้น) ขนาด A4
+ * ===================================================================== */
+const Print = {
+  /** เปิดหน้าตัวอย่างก่อนพิมพ์ */
+  open(html, { title = 'ตัวอย่างก่อนพิมพ์', landscape = false } = {}) {
+    const pa = $('#printArea');
+    pa.innerHTML = `
+      <div id="printToolbar" class="bg-slate-900 text-white px-3 sm:px-6 py-2.5 flex flex-wrap items-center gap-3 shadow">
+        <div class="font-semibold flex-1 min-w-0 truncate">${esc(title)}</div>
+        <label class="text-sm flex items-center gap-2 cursor-pointer"><input type="checkbox" id="pLand" ${landscape ? 'checked' : ''}> แนวนอน</label>
+        <button class="btn" id="pPrint">${icon('print', 'w-4 h-4')}พิมพ์ / บันทึกเป็น PDF</button>
+        <button class="btn-ghost !text-white hover:!bg-white/10" id="pClose">${icon('x', 'w-4 h-4')}ปิด</button>
+      </div>
+      <div class="py-6 overflow-x-auto">${html}</div>`;
+    document.body.classList.add('printing');
+    this.orient(landscape);
+    window.scrollTo(0, 0);
+    $('#pLand').onchange = e => this.orient(e.target.checked);
+    $('#pPrint').onclick = () => window.print();
+    $('#pClose').onclick = () => this.close();
+  },
+  close() { document.body.classList.remove('printing', 'landscape'); $('#printArea').innerHTML = ''; const s = $('#pgOrient'); if (s) s.remove(); },
+  orient(land) {
+    document.body.classList.toggle('landscape', !!land);
+    let s = $('#pgOrient'); if (!s) { s = document.createElement('style'); s.id = 'pgOrient'; document.head.appendChild(s); }
+    s.textContent = `@media print { @page { size: A4 ${land ? 'landscape' : 'portrait'}; margin: 12mm; } }`;
+  },
+
+  /* ---------- ส่วนประกอบร่วม ---------- */
+  head(st, title, code, sub = '') {
+    return `<div style="position:relative;text-align:center;margin-bottom:8px">
+      ${code ? `<div style="position:absolute;right:0;top:0;font-weight:700;border:1px solid #000;padding:1px 8px">${esc(code)}</div>` : ''}
+      ${st.logo_url ? `<img class="pp-logo" src="${esc(st.logo_url)}">` : ''}
+      <h2>${esc(title)}</h2>
+      <div style="font-weight:600">${esc(st.school_name || '')}</div>
+      <div style="font-size:10.5pt">${esc(st.area_office || '')}${st.header_line ? ' · ' + esc(st.header_line) : ''}</div>
+      ${sub ? `<div style="font-size:11pt;margin-top:2px">${sub}</div>` : ''}</div>`;
+  },
+  sig(name, title, pre = 'ลงชื่อ') {
+    return `<div class="sg"><div>${pre}......................................................</div>
+      <div>( ${name ? esc(name) : '......................................................'} )</div><div>${esc(title || '')}</div></div>`;
+  },
+  approve(name, title) {
+    return `<div class="sg"><div style="text-align:left;display:inline-block">☐ อนุมัติ &nbsp; ☐ ไม่อนุมัติ</div>${this.sig(name, title)}</div>`;
+  },
+  dist(students, key) {
+    const cnt = {}; GRADE_LIST.forEach(g => cnt[g] = 0);
+    students.forEach(s => { const g = key(s); if (g !== '' && g != null && cnt[g] !== undefined) cnt[g]++; });
+    return cnt;
+  },
+
+  /* ================================ ปพ.5 ================================ */
+  pp5(d, st = S.settings) {
+    const t = Object.assign({}, st.tpl_pp5 || {}), s = d.subject, term = d.term;
+    const items = [...d.items.filter(i => i.category !== 'FINAL'), ...d.items.filter(i => i.category === 'FINAL')];
+    const studs = d.students, rc = +s.ratio_collect || 70, re = +s.ratio_exam || 30;
+    const sub = `${esc(termLabel(term))} &nbsp; ชั้น ${esc(d.assign.grade)}/${esc(d.assign.room)}`;
+    const infoTable = `<div class="info-grid" style="margin:6px 0 10px">
+      <div>รหัสวิชา <span class="dots">${esc(s.code)}</span></div><div>รายวิชา <span class="dots">${esc(s.name)}</span></div>
+      <div>ประเภท <span class="dots">${esc(s.type || '-')}</span></div><div>กลุ่มสาระฯ <span class="dots">${esc(s.learning_area || '-')}</span></div>
+      <div>หน่วยกิต/น้ำหนัก <span class="dots">${esc(s.credit || '-')}</span></div><div>เวลาเรียน <span class="dots">${esc(s.hours || '-')} ชั่วโมง</span></div>
+      <div>สัดส่วนคะแนน เก็บ : สอบ <span class="dots">${rc} : ${re}</span></div><div>ครูผู้สอน <span class="dots">${esc(d.teacher_name || '-')}</span></div></div>`;
+    const pages = [];
+
+    if (t.show_cover !== false) {
+      const dist = this.dist(studs, x => x.g ? x.g.final_grade : '');
+      const n = studs.length || 1, done = Object.values(dist).reduce((a, b) => a + b, 0);
+      const cd = this.dist(studs, x => x.g ? x.g.char_score : ''), rd = this.dist(studs, x => x.g ? x.g.rtw_score : '');
+      pages.push(`<div class="pg">${this.head(st, t.title || 'แบบบันทึกผลการพัฒนาคุณภาพผู้เรียน', t.code || 'ปพ.5', sub)}
+        ${infoTable}
+        <h3>สรุปผลการเรียน (จำนวนนักเรียน ${studs.length} คน)</h3>
+        <table class="pt"><thead><tr><th>ผลการเรียน</th>${GRADE_LIST.map(g => `<th>${g}</th>`).join('')}<th>รวม</th></tr></thead>
+          <tbody><tr><td class="c">จำนวน</td>${GRADE_LIST.map(g => `<td class="c">${dist[g]}</td>`).join('')}<td class="c">${done}</td></tr>
+          <tr><td class="c">ร้อยละ</td>${GRADE_LIST.map(g => `<td class="c">${fmtN(dist[g] / n * 100)}</td>`).join('')}<td class="c">${fmtN(done / n * 100)}</td></tr></tbody></table>
+        <h3>สรุปผลการประเมิน</h3>
+        <table class="pt"><thead><tr><th>รายการ</th>${['3', '2', '1', '0'].map(l => `<th>${LEVEL_TEXT[l]} (${l})</th>`).join('')}</tr></thead>
+          <tbody><tr><td>คุณลักษณะอันพึงประสงค์</td>${['3', '2', '1', '0'].map(l => `<td class="c">${cd[l] || 0}</td>`).join('')}</tr>
+          <tr><td>การอ่าน คิดวิเคราะห์และเขียน</td>${['3', '2', '1', '0'].map(l => `<td class="c">${rd[l] || 0}</td>`).join('')}</tr></tbody></table>
+        <h3 style="margin-top:14px">การอนุมัติผลการเรียน</h3>
+        <div class="sigs">
+          ${t.sign_teacher !== false ? this.sig(d.teacher_name, 'ครูผู้สอน') : ''}
+          ${t.sign_measure !== false ? this.sig(st.measure_name, st.measure_title || 'หัวหน้างานวัดผล') : ''}
+          ${t.sign_academic !== false ? this.sig(st.academic_name, st.academic_title || 'รองผู้อำนวยการฝ่ายวิชาการ') : ''}
+          ${t.sign_director !== false ? this.approve(st.director_name, st.director_title || 'ผู้อำนวยการโรงเรียน') : ''}
+        </div>
+        ${t.footer_note ? `<div style="margin-top:12px;font-size:10pt">${esc(t.footer_note)}</div>` : ''}</div>`);
+    }
+
+    const nameCols = r => `<td class="c">${esc(r.number || '')}</td>${t.col_student_code !== false ? `<td class="c">${esc(r.student_code)}</td>` : ''}<td>${esc(fullName(r))}</td>`;
+    const nameHead = (rs = 1) => `<th rowspan="${rs}" style="width:8mm">เลขที่</th>${t.col_student_code !== false ? `<th rowspan="${rs}" style="width:18mm">เลขประจำตัว</th>` : ''}<th rowspan="${rs}">ชื่อ - นามสกุล</th>`;
+
+    if (t.show_attendance !== false) {
+      pages.push(`<div class="pg">${this.head(st, 'บันทึกเวลาเรียน', t.code || 'ปพ.5', `${esc(s.code)} ${esc(s.name)} · ${sub}`)}
+        <p style="font-size:10.5pt">จำนวนคาบที่บันทึก ${d.sessions} คาบ · เกณฑ์ผ่านเวลาเรียน ร้อยละ ${d.pass}</p>
+        <table class="pt"><thead><tr>${nameHead()}<th>คาบทั้งหมด</th><th>มา</th><th>สาย</th><th>ลา</th><th>ป่วย</th><th>ขาด</th><th>ร้อยละ</th><th>หมายเหตุ</th></tr></thead><tbody>
+        ${studs.map(r => { const a = r.att || { total: 0, present: 0, c: {} }; const low = a.total && a.pct < d.pass;
+          return `<tr>${nameCols(r)}<td class="c">${a.total || 0}</td>${['ม', 'ส', 'ล', 'ป', 'ข'].map(k => `<td class="c">${(a.c || {})[k] || 0}</td>`).join('')}
+          <td class="c">${a.total ? fmtN(a.pct) : '-'}</td><td class="c">${low ? 'ไม่ถึงเกณฑ์ (มส)' : ''}</td></tr>`; }).join('')}
+        </tbody></table></div>`);
+    }
+
+    if (t.show_scores !== false) {
+      const ci = items.filter(i => i.category !== 'FINAL'), fi = items.filter(i => i.category === 'FINAL');
+      const split = t.col_split !== false;
+      pages.push(`<div class="pg">${this.head(st, 'บันทึกผลการประเมินตามตัวชี้วัด / คะแนนเก็บและคะแนนสอบ', t.code || 'ปพ.5', `${esc(s.code)} ${esc(s.name)} · ${sub}`)}
+        <table class="pt"><thead>
+          <tr>${nameHead(2)}
+            ${ci.length ? `<th colspan="${ci.length}">คะแนนระหว่างภาค</th>` : ''}${fi.length ? `<th colspan="${fi.length}">สอบปลายภาค</th>` : ''}
+            ${split ? `<th rowspan="2">เก็บ<br>(${rc})</th><th rowspan="2">สอบ<br>(${re})</th>` : ''}
+            <th rowspan="2">รวม<br>(100)</th><th rowspan="2">ผลการ<br>เรียน</th>${t.col_remedial !== false ? '<th rowspan="2">แก้ไข<br>เป็น</th>' : ''}
+            ${t.col_att_pct !== false ? '<th rowspan="2">เวลา<br>เรียน%</th>' : ''}</tr>
+          <tr>${items.map(i => `<th style="font-weight:500"><div class="vtext">${esc(i.name)}${t.col_indicator !== false && i.indicator ? ' [' + esc(i.indicator) + ']' : ''}</div><div>(${fmtN(i.max_score)})</div></th>`).join('')}</tr>
+        </thead><tbody>
+        ${studs.map(r => { const g = r.g || { scores: {} }, rem = g.remedial;
+          return `<tr>${nameCols(r)}${items.map(i => `<td class="c">${g.scores && g.scores[i.item_id] != null ? fmtN(g.scores[i.item_id]) : ''}</td>`).join('')}
+          ${split ? `<td class="c">${fmtN(g.collect_score)}</td><td class="c">${fmtN(g.exam_score)}</td>` : ''}
+          <td class="c">${fmtN(g.total)}</td><td class="c" style="font-weight:700">${esc(g.grade || '')}</td>
+          ${t.col_remedial !== false ? `<td class="c">${rem && rem.to !== undefined && rem.to !== '' ? esc(rem.to) : ''}</td>` : ''}
+          ${t.col_att_pct !== false ? `<td class="c">${r.att && r.att.total ? fmtN(r.att.pct, 0) : ''}</td>` : ''}</tr>`; }).join('')}
+        </tbody></table></div>`);
+    }
+
+    if (t.show_eval !== false) {
+      pages.push(`<div class="pg">${this.head(st, 'ผลการประเมินคุณลักษณะอันพึงประสงค์ และการอ่าน คิดวิเคราะห์และเขียน', t.code || 'ปพ.5', `${esc(s.code)} ${esc(s.name)} · ${sub}`)}
+        <table class="pt"><thead><tr>${nameHead(2)}<th colspan="9">คุณลักษณะอันพึงประสงค์</th><th rowspan="2"><div class="vtext">อ่าน คิดวิเคราะห์ เขียน</div></th></tr>
+          <tr>${CHAR_NAMES.map((n, i) => `<th style="font-weight:500"><div class="vtext">${i + 1}. ${esc(n)}</div></th>`).join('')}<th><div class="vtext">สรุปผล</div></th></tr></thead><tbody>
+        ${studs.map(r => { const g = r.g || {}, ch = g.char || {};
+          return `<tr>${nameCols(r)}${[1, 2, 3, 4, 5, 6, 7, 8].map(i => `<td class="c">${esc(ch[i] != null ? ch[i] : '')}</td>`).join('')}
+            <td class="c" style="font-weight:700">${esc(g.char_score || '')}</td><td class="c" style="font-weight:700">${esc(g.rtw_score || '')}</td></tr>`; }).join('')}
+        </tbody></table>
+        <p style="font-size:10pt;margin-top:6px">เกณฑ์: 3 = ดีเยี่ยม, 2 = ดี, 1 = ผ่าน, 0 = ไม่ผ่าน</p></div>`);
+    }
+    return pages.join('');
+  },
+
+  /* ================================ ปพ.6 ================================ */
+  pp6(d, only, st = S.settings) {
+    const t = Object.assign({}, st.tpl_pp6 || {});
+    const reps = only ? d.reports.filter(r => r.student.citizen_id === only) : d.reports;
+    return reps.map(r => this.pp6Student(r, d, t, st)).join('') || '<div class="pg">ไม่มีข้อมูลนักเรียน</div>';
+  },
+  pp6Student(r, d, t, st) {
+    const s = r.student, h = r.health, a = r.attendance;
+    const cols = [
+      ['รหัสวิชา', x => esc(x.code), true], ['รายวิชา', x => esc(x.name), true, 'left'],
+      ['ประเภท', x => esc(x.type), t.col_type !== false], ['หน่วยกิต', x => fmtN(x.credit, 1), t.col_credit !== false],
+      ['เวลาเรียน (ชม.)', x => esc(x.hours || ''), t.col_hours !== false],
+      ['คะแนนเก็บ', x => fmtN(x.collect_score), !!t.col_split], ['คะแนนสอบ', x => fmtN(x.exam_score), !!t.col_split],
+      ['คะแนนรวม', x => fmtN(x.total), t.col_total !== false], ['ผลการเรียน', x => `<b>${esc(x.final_grade || '')}</b>`, true],
+      ['คุณลักษณะฯ', x => esc(x.char_score || ''), !!t.col_char], ['อ่านคิดฯ', x => esc(x.rtw_score || ''), !!t.col_rtw]
+    ].filter(c => c[2]);
+    const hr = r.homeroom || {};
+    const bmiTxt = h && h.bmi ? `${fmtN(h.weight)} กก. / ${fmtN(h.height)} ซม. / BMI ${fmtN(h.bmi)}${h.status ? ' (' + esc(h.status) + ')' : ''}` : '-';
+    return `<div class="pg">${this.head(st, t.title || 'รายงานผลการพัฒนาคุณภาพผู้เรียนรายบุคคล', t.code || 'ปพ.6', esc(termLabel(r.term)))}
+      <div class="info-grid" style="margin:6px 0 8px">
+        <div>ชื่อ - นามสกุล <span class="dots">${esc(fullName(s))}</span></div><div>เลขประจำตัวนักเรียน <span class="dots">${esc(s.student_code || '-')}</span></div>
+        <div>ชั้น <span class="dots">${esc(s.grade)}/${esc(s.room)}</span> เลขที่ <span class="dots">${esc(s.number || '-')}</span></div>
+        <div>เลขประจำตัวประชาชน <span class="dots">${esc(s.citizen_id)}</span></div></div>
+      <h3>ผลการเรียนรายวิชา</h3>
+      <table class="pt"><thead><tr><th style="width:8mm">ที่</th>${cols.map(c => `<th>${c[0]}</th>`).join('')}</tr></thead><tbody>
+        ${r.subjects.map((x, i) => `<tr><td class="c">${i + 1}</td>${cols.map(c => `<td class="${c[3] === 'left' ? '' : 'c'}">${c[1](x)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${cols.length + 1}" class="c">ยังไม่มีข้อมูล</td></tr>`}
+      </tbody></table>
+      <table class="pt" style="margin-top:6px"><tbody><tr>
+        <td>หน่วยกิตที่ลงทะเบียน <b>${fmtN(r.credits, 1)}</b></td><td>หน่วยกิตที่ได้ <b>${fmtN(r.credits_earned, 1)}</b></td>
+        <td>ผลการเรียนเฉลี่ย (GPA) <b style="font-size:12pt">${r.gpa != null ? Number(r.gpa).toFixed(2) : '-'}</b></td></tr></tbody></table>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px">
+        ${t.show_eval !== false ? `<div><h3>ผลการประเมิน</h3><table class="pt"><tbody>
+          <tr><td>คุณลักษณะอันพึงประสงค์</td><td class="c">${r.char_level !== '' ? LEVEL_TEXT[r.char_level] + ' (' + r.char_level + ')' : '-'}</td></tr>
+          <tr><td>การอ่าน คิดวิเคราะห์และเขียน</td><td class="c">${r.rtw_level !== '' ? LEVEL_TEXT[r.rtw_level] + ' (' + r.rtw_level + ')' : '-'}</td></tr></tbody></table></div>` : ''}
+        ${t.show_activities !== false ? `<div><h3>กิจกรรมพัฒนาผู้เรียน</h3><table class="pt"><tbody>
+          ${ACTIVITY_LIST.map(n => `<tr><td>${esc(n)}</td><td class="c" style="width:18mm">${esc(r.activities[n])}</td></tr>`).join('')}</tbody></table></div>` : ''}
+      </div>
+      ${(t.show_attendance !== false || t.show_health !== false) ? `<table class="pt" style="margin-top:8px"><tbody><tr>
+        ${t.show_attendance !== false ? `<td>เวลามาเรียน: ${a && a.total ? `มา ${a.present}/${a.total} วัน (ร้อยละ ${fmtN(a.pct)}) ลา ${(a.c.ล || 0) + (a.c.ป || 0)} ขาด ${a.c.ข || 0}` : '-'}</td>` : ''}
+        ${t.show_health !== false ? `<td>น้ำหนัก/ส่วนสูง: ${bmiTxt}</td>` : ''}</tr></tbody></table>` : ''}
+      ${t.show_comment !== false ? `<h3>ความคิดเห็นของครูประจำชั้น</h3>${r.comment
+        ? `<div style="line-height:7mm;white-space:pre-wrap;padding:0 4px"><span style="text-decoration:underline dotted;text-underline-offset:5px">${esc(r.comment)}</span></div>`
+        : '<div style="border-bottom:1px dotted #000;height:7mm"></div><div style="border-bottom:1px dotted #000;height:7mm"></div>'}` : ''}
+      <div class="sigs three">
+        ${t.sign_homeroom !== false ? this.sig(hr.teacher, 'ครูประจำชั้น') : ''}
+        ${t.sign_director !== false ? this.sig(st.director_name, st.director_title || 'ผู้อำนวยการโรงเรียน') : ''}
+        ${t.sign_parent !== false ? this.sig('', 'ผู้ปกครอง') : ''}</div></div>`;
+  },
+
+  /* ---------- ข้อมูลตัวอย่างสำหรับหน้า Template Customizer ---------- */
+  sample5() {
+    const items = [{ item_id: 'a', name: 'หน่วยที่ 1', indicator: 'ค1.1 ป.4/1', category: 'COLLECT', max_score: 20 },
+      { item_id: 'b', name: 'หน่วยที่ 2', indicator: 'ค1.1 ป.4/2', category: 'COLLECT', max_score: 30 },
+      { item_id: 'c', name: 'กลางภาค', indicator: '', category: 'COLLECT', max_score: 20 },
+      { item_id: 'd', name: 'ปลายภาค', indicator: '', category: 'FINAL', max_score: 30 }];
+    const names = [['เด็กชาย', 'ก้องภพ', 'ใจดี'], ['เด็กหญิง', 'กานดา', 'มีสุข'], ['เด็กชาย', 'ธนกร', 'รักเรียน']];
+    return { subject: { code: 'ค14101', name: 'คณิตศาสตร์ 4', type: 'พื้นฐาน', learning_area: 'คณิตศาสตร์', credit: 4, hours: 160, ratio_collect: 70, ratio_exam: 30 },
+      term: { year: beYear(), term: '1' }, assign: { grade: 'ป.4', room: '1' }, teacher_name: 'นายตัวอย่าง ใจดี', sessions: 40, pass: 80, items,
+      students: names.map((n, i) => { const sc = { a: 18 - i * 3, b: 26 - i * 4, c: 17 - i * 3, d: 25 - i * 5 }; const c = calcRow(items, sc, 70, 30, '');
+        return { number: i + 1, student_code: '1000' + i, prefix: n[0], first_name: n[1], last_name: n[2], status: 'กำลังศึกษา',
+          att: { total: 40, present: 39 - i * 4, pct: (39 - i * 4) / 40 * 100, c: { 'ม': 39 - i * 4, 'ข': 1 + i * 4 } },
+          g: { scores: sc, collect_score: c.collect, exam_score: c.exam, total: c.total, grade: c.grade, final_grade: c.grade, char: { 1: 3, 2: 3, 3: 2, 4: 3, 5: 3, 6: 3, 7: 3, 8: 3 }, char_score: '3', rtw_score: String(3 - i) } }; }) };
+  },
+  sample6() {
+    const subs = [['ท14101', 'ภาษาไทย 4', 'พื้นฐาน', 4, 160, '4'], ['ค14101', 'คณิตศาสตร์ 4', 'พื้นฐาน', 4, 160, '3.5'], ['ว14101', 'วิทยาศาสตร์และเทคโนโลยี 4', 'พื้นฐาน', 2, 80, '3'], ['อ14201', 'ภาษาอังกฤษเพื่อการสื่อสาร', 'เพิ่มเติม', 1, 40, '4']];
+    const subjects = subs.map(x => ({ code: x[0], name: x[1], type: x[2], credit: x[3], hours: x[4], total: 70 + (+x[5]) * 5, final_grade: x[5], collect_score: 55, exam_score: 25, char_score: '3', rtw_score: '3' }));
+    return { reports: [{ student: { citizen_id: '1234567890123', student_code: '10001', prefix: 'เด็กหญิง', first_name: 'กานดา', last_name: 'มีสุข', grade: 'ป.4', room: '1', number: '2' },
+      term: { year: beYear(), term: '1' }, homeroom: { teacher: 'นางตัวอย่าง รักศิษย์' }, subjects, gpa: gpaOf(subjects), credits: 11, credits_earned: 11,
+      char_level: '3', rtw_level: '3', activities: Object.fromEntries(ACTIVITY_LIST.map(a => [a, 'ผ'])),
+      attendance: { total: 100, present: 97, pct: 97, c: { 'ล': 2, 'ป': 0, 'ข': 1 } }, health: { weight: 32, height: 136, bmi: 17.3, status: 'สมส่วน' }, comment: 'เป็นนักเรียนที่ตั้งใจเรียน รับผิดชอบงานที่ได้รับมอบหมาย และมีน้ำใจช่วยเหลือเพื่อน' }] };
+  }
+};
+
+MODS.Print = true;   /* บรรทัดนี้ต้องอยู่ท้ายไฟล์เสมอ — ใช้ตรวจว่าวางโค้ดไฟล์นี้ครบ */
+</script>

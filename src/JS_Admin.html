@@ -1,0 +1,896 @@
+<script>
+/* =====================================================================
+ * JS_Admin — โมดูลผู้ดูแลระบบ / นายทะเบียน
+ * ===================================================================== */
+
+/* ---------------------------- แดชบอร์ด + Missing Score Alert ---------------------------- */
+VIEWS.a_dash = async (el) => {
+  setTitle('แดชบอร์ดงานทะเบียนและวัดผล');
+  const d = await api('adminStats', { term_id: S.termId });
+  const as = d.work.assignments, term = curTerm();
+  const done = as.filter(a => a.progress.score_pct >= 100 && a.progress.has_final).length;
+  const avg = as.length ? Math.round(as.reduce((x, a) => x + a.progress.score_pct, 0) / as.length) : 0;
+  const card = (t, v, sub, c) => `<div class="card p-4"><div class="text-xs text-slate-500">${t}</div><div class="text-2xl font-bold mt-1 ${c || ''}">${v}</div><div class="text-xs text-slate-400 mt-1">${sub || ''}</div></div>`;
+  el.innerHTML = `
+  <div class="space-y-5 fade-in">
+    ${term && term.locked === 'TRUE' ? `<div class="rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 flex items-center gap-2 text-sm">${icon('lock')} ${termLabel(term)} ถูกล็อกแล้ว ครูไม่สามารถแก้ไขคะแนนได้</div>` : ''}
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      ${card('นักเรียนที่กำลังศึกษา', d.students_active.toLocaleString(), `ทั้งหมดในทะเบียน ${d.students_total.toLocaleString()} คน`)}
+      ${card('ครู / ผู้ใช้งาน', d.teachers, 'บัญชีที่เปิดใช้งาน')}
+      ${card('รายวิชาที่สอน (ภาคนี้)', as.length, `จากรายวิชาในหลักสูตร ${d.subjects} วิชา`)}
+      ${card('ความคืบหน้าการกรอกคะแนน', avg + '%', `ครบแล้ว ${done}/${as.length} วิชา`, avg >= 100 ? 'text-emerald-600' : 'text-brand-700')}
+    </div>
+    <div class="grid lg:grid-cols-3 gap-4">
+      <div class="card lg:col-span-2 overflow-hidden">
+        <div class="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center gap-2">
+          <div class="font-semibold flex-1">ติดตามการกรอกคะแนน (Missing Score Alert)</div>
+          <select id="dFilter" class="input !w-auto !py-1.5 text-sm"><option value="todo">เฉพาะที่ยังไม่ครบ</option><option value="all">ทั้งหมด</option></select>
+          <input id="dSearch" class="input !w-48 !py-1.5 text-sm" placeholder="ค้นหาวิชา/ครู/ห้อง">
+        </div>
+        <div class="overflow-x-auto max-h-[60vh]"><table class="tbl"><thead class="sticky top-0"><tr><th>รายวิชา</th><th>ห้อง</th><th>ครูผู้สอน</th><th class="w-40">คะแนน</th><th class="w-40">ประเมินฯ</th><th></th></tr></thead><tbody id="dBody"></tbody></table></div>
+      </div>
+      <div class="card p-4"><div class="font-semibold mb-3">นักเรียนแยกตามระดับชั้น</div>
+        <div class="space-y-2">${Object.keys(d.by_grade).sort((a, b) => GRADE_LEVELS.indexOf(a) - GRADE_LEVELS.indexOf(b)).map(g => {
+          const max = Math.max(...Object.values(d.by_grade));
+          return `<div class="flex items-center gap-3 text-sm"><div class="w-10 font-medium">${esc(g)}</div><div class="flex-1 h-2.5 bg-slate-100 rounded-full"><div class="h-full bg-brand-500 rounded-full" style="width:${d.by_grade[g] / max * 100}%"></div></div><div class="w-10 text-right tabular-nums">${d.by_grade[g]}</div></div>`; }).join('') || emptyState('ยังไม่มีข้อมูลนักเรียน')}</div>
+      </div>
+    </div>
+  </div>`;
+  const draw = () => {
+    const f = $('#dFilter').value, q = $('#dSearch').value.trim().toLowerCase();
+    const list = as.filter(a => (f === 'all' || a.progress.score_pct < 100 || !a.progress.has_final || a.progress.eval_pct < 100) &&
+      (!q || `${a.subject.code} ${a.subject.name} ${a.teacher_name} ${a.grade}/${a.room}`.toLowerCase().includes(q)));
+    $('#dBody').innerHTML = list.map(a => `<tr>
+      <td><div class="font-medium">${esc(a.subject.code)} ${esc(a.subject.name)}</div><div class="text-xs text-slate-400">${a.progress.items} ช่องคะแนน${a.progress.has_final ? '' : ' · <span class="text-rose-500">ยังไม่มีช่องสอบปลายภาค</span>'}</div></td>
+      <td>${esc(a.grade)}/${esc(a.room)}</td><td class="text-sm">${esc(a.teacher_name)}</td>
+      <td>${progressBar(a.progress.score_pct, true)}</td><td>${progressBar(a.progress.eval_pct, true)}</td>
+      <td><button class="btn-ghost !py-1 !text-xs" data-open="${a.assign_id}">เปิด</button></td></tr>`).join('') ||
+      `<tr><td colspan="6">${emptyState(as.length ? 'ทุกวิชากรอกคะแนนครบแล้ว 🎉' : 'ยังไม่มีการมอบหมายงานสอนในภาคเรียนนี้')}</td></tr>`;
+  };
+  $('#dFilter').onchange = draw; $('#dSearch').oninput = debounce(draw);
+  on(el, 'click', '[data-open]', (e, b) => go('t_grade', { id: b.dataset.open }));
+  draw();
+};
+
+/* ---------------------------- ปีการศึกษา / ภาคเรียน ---------------------------- */
+VIEWS.a_terms = async (el) => {
+  setTitle('ปีการศึกษาและภาคเรียน');
+  const draw = () => {
+    el.innerHTML = `<div class="space-y-4 fade-in">
+      <div class="flex flex-wrap gap-2 justify-end">
+        <button class="btn-outline" id="tCopy">${icon('assign', 'w-4 h-4')}คัดลอกการมอบหมายงาน</button>
+        <button class="btn" id="tAdd">${icon('plus', 'w-4 h-4')}เพิ่มภาคเรียน</button></div>
+      <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>ปีการศึกษา / ภาคเรียน</th><th>ช่วงเวลา</th><th>สถานะ</th><th class="text-right">จัดการ</th></tr></thead><tbody>
+      ${S.terms.map(t => `<tr>
+        <td><div class="font-medium">${termLabel(t)}</div><div class="text-xs text-slate-400">${t.term_id}</div></td>
+        <td class="text-sm">${t.start_date ? thDate(t.start_date, 1) : '-'} – ${t.end_date ? thDate(t.end_date, 1) : '-'}</td>
+        <td class="space-x-1">${t.is_current === 'TRUE' ? '<span class="badge bg-brand-100 text-brand-700">ภาคเรียนปัจจุบัน</span>' : ''}
+          ${t.status === 'CLOSED' ? '<span class="badge bg-slate-200 text-slate-600">ปิดภาคเรียน</span>' : '<span class="badge bg-emerald-100 text-emerald-700">เปิด</span>'}
+          ${t.locked === 'TRUE' ? `<span class="badge bg-amber-100 text-amber-700">ล็อกคะแนน</span>` : ''}</td>
+        <td class="text-right whitespace-nowrap space-x-1">
+          ${t.is_current !== 'TRUE' ? `<button class="btn-ghost !text-xs" data-act="cur" data-id="${t.term_id}">ตั้งเป็นปัจจุบัน</button>` : ''}
+          <button class="btn-ghost !text-xs" data-act="status" data-id="${t.term_id}">${t.status === 'CLOSED' ? 'เปิดภาคเรียน' : 'ปิดภาคเรียน'}</button>
+          <button class="btn-ghost !text-xs ${t.locked === 'TRUE' ? '!text-emerald-600' : '!text-amber-600'}" data-act="lock" data-id="${t.term_id}">${icon('lock', 'w-4 h-4')}${t.locked === 'TRUE' ? 'ปลดล็อก' : 'ล็อกคะแนน'}</button>
+          <button class="btn-ghost !text-xs" data-act="edit" data-id="${t.term_id}">${icon('edit', 'w-4 h-4')}</button>
+          <button class="btn-ghost !text-xs !text-rose-600" data-act="del" data-id="${t.term_id}">${icon('trash', 'w-4 h-4')}</button></td></tr>`).join('') || `<tr><td colspan="4">${emptyState('ยังไม่มีภาคเรียน')}</td></tr>`}
+      </tbody></table></div>
+      <div class="text-xs text-slate-500">• <b>ปิดภาคเรียน/ล็อกคะแนน</b>: ครูจะแก้ไขคะแนน เวลาเรียน และผลประเมินไม่ได้ (ยกเว้นการแก้ไขผลการเรียน ร/มส/0 หากเปิดสิทธิ์ไว้ในหน้าตั้งค่า) ผู้ดูแลระบบยังแก้ไขได้และถูกบันทึกในประวัติ<br>• ระดับประถมที่ตัดสินผลรายปี ให้สร้างภาคเรียนเป็น "ปี"</div>
+    </div>`;
+    $('#tAdd').onclick = () => termModal();
+    $('#tCopy').onclick = copyModal;
+  };
+  const apply = terms => { S.terms = terms; refreshTermSelect(); draw(); };
+  const termModal = (t) => {
+    const m = modal({ title: t ? 'แก้ไขภาคเรียน' : 'เพิ่มภาคเรียน', size: 'max-w-lg', body: `<form id="tf" class="grid grid-cols-2 gap-3">
+      <div><label class="label">ปีการศึกษา (พ.ศ.)</label><input class="input" name="year" value="${esc(t ? t.year : beYear())}" ${t ? 'disabled' : ''} required></div>
+      <div><label class="label">ภาคเรียน</label><select class="input" name="term" ${t ? 'disabled' : ''}>${opts([{ v: '1', t: '1' }, { v: '2', t: '2' }, { v: '3', t: '3 (ฤดูร้อน)' }, { v: 'ปี', t: 'ทั้งปี (ประถม)' }], t ? t.term : '1')}</select></div>
+      <div><label class="label">วันเปิดภาคเรียน</label><input type="date" class="input" name="start_date" value="${esc(t ? t.start_date : '')}"></div>
+      <div><label class="label">วันปิดภาคเรียน</label><input type="date" class="input" name="end_date" value="${esc(t ? t.end_date : '')}"></div></form>`,
+      footer: `<button class="btn-outline" data-close>ยกเลิก</button><button class="btn" id="tfSave">บันทึก</button>` });
+    $('#tfSave').onclick = async () => {
+      const f = new FormData($('#tf'));
+      const p = { term_id: t ? t.term_id : '', year: t ? t.year : f.get('year'), term: t ? t.term : f.get('term'), start_date: f.get('start_date'), end_date: f.get('end_date') };
+      apply(await run(() => api('saveTerm', p))); m.close(); toast('บันทึกภาคเรียนแล้ว');
+    };
+  };
+  const copyModal = () => {
+    const o = S.terms.map(t => ({ v: t.term_id, t: termLabel(t) }));
+    const m = modal({ title: 'คัดลอกการมอบหมายงานสอน', size: 'max-w-lg', body: `<div class="space-y-3">
+      <p class="text-sm text-slate-500">คัดลอกครูผู้สอนรายวิชา และครูประจำชั้น จากภาคเรียนต้นทางไปยังภาคเรียนปลายทาง (ข้ามรายการที่มีอยู่แล้ว)</p>
+      <div><label class="label">จากภาคเรียน</label><select class="input" id="cFrom">${opts(o, (S.terms[1] || {}).term_id)}</select></div>
+      <div><label class="label">ไปยังภาคเรียน</label><select class="input" id="cTo">${opts(o, S.termId)}</select></div>
+      <label class="flex items-center gap-2 text-sm"><input type="checkbox" id="cHr" checked> คัดลอกครูประจำชั้นด้วย</label></div>`,
+      footer: `<button class="btn-outline" data-close>ยกเลิก</button><button class="btn" id="cGo">คัดลอก</button>` });
+    $('#cGo').onclick = async () => {
+      const r = await run(() => api('copyAssignments', { from_term: $('#cFrom').value, to_term: $('#cTo').value, homerooms: $('#cHr').checked }));
+      m.close(); toast(`คัดลอกงานสอน ${r.assignments} รายการ, ครูประจำชั้น ${r.homerooms} ห้อง`);
+    };
+  };
+  on(el, 'click', '[data-act]', async (e, b) => {
+    const t = S.terms.find(x => x.term_id === b.dataset.id), act = b.dataset.act;
+    if (act === 'edit') return termModal(t);
+    if (act === 'cur') return apply(await run(() => api('setTermState', { term_id: t.term_id, is_current: true })));
+    if (act === 'status') {
+      const closing = t.status !== 'CLOSED';
+      if (!(await confirmBox(closing ? `ปิด${termLabel(t)} และล็อกการแก้ไขคะแนนทั้งหมด?` : `เปิด${termLabel(t)} อีกครั้ง?`))) return;
+      return apply(await run(() => api('setTermState', { term_id: t.term_id, status: closing ? 'CLOSED' : 'OPEN', locked: closing ? true : undefined })));
+    }
+    if (act === 'lock') {
+      const lock = t.locked !== 'TRUE';
+      if (!(await confirmBox(lock ? 'ล็อกการแก้ไขคะแนนของภาคเรียนนี้? ครูจะไม่สามารถแก้ไขคะแนนได้' : 'ปลดล็อกให้ครูแก้ไขคะแนนได้อีกครั้ง?', { danger: lock }))) return;
+      return apply(await run(() => api('setTermState', { term_id: t.term_id, locked: lock })));
+    }
+    if (act === 'del') {
+      if (!(await confirmBox(`ลบ${termLabel(t)}?`, { danger: true, ok: 'ลบ' }))) return;
+      apply(await run(() => api('deleteTerm', { term_id: t.term_id })));
+    }
+  });
+  draw();
+};
+
+/* ---------------------------- ข้อมูลนักเรียน + นำเข้า DMC ---------------------------- */
+const DMC_STUDENT_ALIASES = {
+  citizen_id: ['เลขประจำตัวประชาชน', 'เลขบัตรประชาชน', 'เลขประจำตัวประชาชน13หลัก', 'รหัสประจำตัวประชาชน', 'citizen_id', 'ID'],
+  student_code: ['เลขประจำตัวนักเรียน', 'รหัสนักเรียน', 'รหัสประจำตัวนักเรียน', 'student_code'],
+  prefix: ['คำนำหน้าชื่อ', 'คำนำหน้า', 'prefix'],
+  first_name: ['ชื่อ', 'ชื่อนักเรียน', 'first_name'],
+  last_name: ['นามสกุล', 'last_name'],
+  gender: ['เพศ', 'gender'],
+  birth_date: ['วันเดือนปีเกิด', 'วันเกิด', 'วัน/เดือน/ปีเกิด', 'birth_date'],
+  grade: ['ชั้น', 'ระดับชั้น', 'ชั้นเรียน', 'grade'],
+  room: ['ห้อง', 'ห้องเรียน', 'room'],
+  number: ['เลขที่', 'เลขที่นักเรียน', 'number'],
+  weight: ['น้ำหนัก', 'น้ำหนักกก.', 'weight'],
+  height: ['ส่วนสูง', 'ส่วนสูงซม.', 'height']
+};
+VIEWS.a_students = async (el) => {
+  setTitle('ข้อมูลนักเรียน');
+  S.students = await api('listStudents');
+  const F = { q: '', grade: '', room: '', status: 'active', page: 0 }, PER = 100, sel = new Set();
+  el.innerHTML = `<div class="space-y-4 fade-in">
+    <div class="card p-3 flex flex-wrap gap-2 items-center">
+      <div class="relative flex-1 min-w-[200px]"><span class="absolute left-3 top-2.5 text-slate-400">${icon('search', 'w-4 h-4')}</span><input id="sQ" class="input !pl-9" placeholder="ค้นหาชื่อ / เลขประจำตัว / เลขบัตร"></div>
+      <select id="sG" class="input !w-auto"></select><select id="sR" class="input !w-auto"></select>
+      <select id="sS" class="input !w-auto">${opts([{ v: 'active', t: 'กำลังศึกษา + ย้ายเข้า' }, { v: '', t: 'ทุกสถานะ' }, ...STUDENT_STATUSES.map(s => ({ v: s, t: s }))], 'active')}</select>
+      <div class="flex gap-2 ml-auto">
+        <button class="btn-outline" id="sExport">${icon('download', 'w-4 h-4')}<span class="hidden sm:inline">ส่งออก</span></button>
+        <button class="btn-outline" id="sImport">${icon('upload', 'w-4 h-4')}นำเข้าจาก DMC</button>
+        <button class="btn" id="sAdd">${icon('plus', 'w-4 h-4')}<span class="hidden sm:inline">เพิ่มนักเรียน</span></button></div>
+    </div>
+    <div id="sBulk" class="hidden card px-4 py-2 flex flex-wrap items-center gap-2 bg-brand-50 border-brand-200 text-sm">
+      <span>เลือก <b id="sBulkN">0</b> คน</span><select id="sBulkStatus" class="input !w-auto !py-1">${opts(STUDENT_STATUSES, 'ย้ายออก')}</select>
+      <input type="date" id="sBulkDate" class="input !w-auto !py-1" value="${todayISO()}"><button class="btn btn-sm" id="sBulkGo">เปลี่ยนสถานะ</button>
+      <button class="btn-ghost btn-sm" id="sBulkClear">ยกเลิกการเลือก</button></div>
+    <div class="card overflow-hidden"><div class="overflow-x-auto"><table class="tbl"><thead><tr>
+      <th class="w-8"><input type="checkbox" id="sAll"></th><th>เลขที่</th><th>ชื่อ - นามสกุล</th><th>เลขประจำตัวประชาชน</th><th>ชั้น/ห้อง</th><th>เพศ</th><th>วันเกิด</th><th>สถานะ</th><th></th></tr></thead>
+      <tbody id="sBody"></tbody></table></div>
+      <div class="flex items-center justify-between px-4 py-2 text-sm text-slate-500 border-t border-slate-100"><span id="sCount"></span><div class="flex gap-1" id="sPager"></div></div></div>
+  </div>`;
+  const filterOpts = () => {
+    const grades = [...new Set(S.students.map(s => s.grade))].sort((a, b) => GRADE_LEVELS.indexOf(a) - GRADE_LEVELS.indexOf(b));
+    $('#sG').innerHTML = opts(grades, F.grade, 'ทุกชั้น');
+    const rooms = [...new Set(S.students.filter(s => !F.grade || s.grade === F.grade).map(s => s.room))].sort((a, b) => a - b);
+    $('#sR').innerHTML = opts(rooms, F.room, 'ทุกห้อง');
+  };
+  const filtered = () => S.students.filter(s => (!F.grade || s.grade === F.grade) && (!F.room || s.room === F.room) &&
+    (F.status === 'active' ? ACTIVE_STATUSES.includes(s.status) : (!F.status || s.status === F.status)) &&
+    (!F.q || `${fullName(s)} ${s.student_code} ${s.citizen_id}`.toLowerCase().includes(F.q)))
+    .sort((a, b) => (GRADE_LEVELS.indexOf(a.grade) - GRADE_LEVELS.indexOf(b.grade)) || (+a.room - +b.room) || ((+a.number || 999) - (+b.number || 999)));
+  const statusBadge = s => { const c = ACTIVE_STATUSES.includes(s) ? (s === 'ย้ายเข้า' ? 'bg-sky-100 text-sky-700' : 'bg-emerald-100 text-emerald-700') : 'bg-slate-200 text-slate-600'; return `<span class="badge ${c}">${esc(s)}</span>`; };
+  const draw = () => {
+    const list = filtered(), pages = Math.max(1, Math.ceil(list.length / PER)); F.page = Math.min(F.page, pages - 1);
+    const view = list.slice(F.page * PER, F.page * PER + PER);
+    $('#sBody').innerHTML = view.map(s => `<tr>
+      <td><input type="checkbox" data-sel="${s.citizen_id}" ${sel.has(s.citizen_id) ? 'checked' : ''}></td><td class="text-center">${esc(s.number)}</td>
+      <td>${studentCell(s)}</td><td class="tabular-nums text-sm">${esc(s.citizen_id)}</td><td>${esc(s.grade)}/${esc(s.room)}</td><td>${esc(s.gender)}</td>
+      <td class="text-sm">${esc(s.birth_date)}</td><td>${statusBadge(s.status)}</td>
+      <td class="text-right whitespace-nowrap"><button class="btn-ghost !p-1.5" data-edit="${s.citizen_id}">${icon('edit', 'w-4 h-4')}</button></td></tr>`).join('') ||
+      `<tr><td colspan="9">${emptyState('ไม่พบข้อมูลนักเรียน', 'ลองเปลี่ยนตัวกรอง หรือนำเข้าข้อมูลจากไฟล์ DMC')}</td></tr>`;
+    $('#sCount').textContent = `ทั้งหมด ${list.length.toLocaleString()} คน`;
+    $('#sPager').innerHTML = pages > 1 ? Array.from({ length: pages }, (_, i) => `<button class="btn-ghost !py-1 !px-2.5 ${i === F.page ? '!bg-brand-100 !text-brand-700' : ''}" data-page="${i}">${i + 1}</button>`).join('') : '';
+    $('#sBulk').classList.toggle('hidden', !sel.size); $('#sBulkN').textContent = sel.size;
+  };
+  $('#sQ').oninput = debounce(e => { F.q = e.target.value.trim().toLowerCase(); F.page = 0; draw(); });
+  $('#sG').onchange = e => { F.grade = e.target.value; F.room = ''; F.page = 0; filterOpts(); draw(); };
+  $('#sR').onchange = e => { F.room = e.target.value; F.page = 0; draw(); };
+  $('#sS').onchange = e => { F.status = e.target.value; F.page = 0; draw(); };
+  $('#sAll').onchange = e => { filtered().forEach(s => e.target.checked ? sel.add(s.citizen_id) : sel.delete(s.citizen_id)); draw(); };
+  on(el, 'change', '[data-sel]', (e, c) => { c.checked ? sel.add(c.dataset.sel) : sel.delete(c.dataset.sel); draw(); });
+  on(el, 'click', '[data-page]', (e, b) => { F.page = +b.dataset.page; draw(); });
+  on(el, 'click', '[data-edit]', (e, b) => studentModal(S.students.find(s => s.citizen_id === b.dataset.edit)));
+  $('#sBulkClear').onclick = () => { sel.clear(); $('#sAll').checked = false; draw(); };
+  $('#sBulkGo').onclick = async () => {
+    const st = $('#sBulkStatus').value;
+    if (!(await confirmBox(`เปลี่ยนสถานะนักเรียน ${sel.size} คน เป็น "${st}"?`))) return;
+    S.students = await run(() => api('setStudentStatus', { ids: [...sel], status: st, date: $('#sBulkDate').value }));
+    sel.clear(); $('#sAll').checked = false; toast('เปลี่ยนสถานะเรียบร้อย'); draw();
+  };
+  $('#sAdd').onclick = () => studentModal(null);
+  $('#sImport').onclick = () => importStudentsModal(async () => { S.students = await api('listStudents'); filterOpts(); draw(); });
+  $('#sExport').onclick = () => {
+    const list = filtered();
+    exportXlsx([['เลขประจำตัวประชาชน', 'เลขประจำตัวนักเรียน', 'คำนำหน้า', 'ชื่อ', 'นามสกุล', 'เพศ', 'วันเกิด', 'ชั้น', 'ห้อง', 'เลขที่', 'สถานะ', 'วันที่เปลี่ยนสถานะ'],
+      ...list.map(s => [s.citizen_id, s.student_code, s.prefix, s.first_name, s.last_name, s.gender, s.birth_date, s.grade, s.room, s.number, s.status, s.status_date])],
+      `students_${todayISO()}.xlsx`, 'นักเรียน', { textCols: [0, 1] });
+  };
+  const studentModal = (s) => {
+    const m = modal({ title: s ? 'แก้ไขข้อมูลนักเรียน' : 'เพิ่มนักเรียน', size: 'max-w-2xl', body: `<form id="stf" class="grid sm:grid-cols-3 gap-3">
+      <div class="sm:col-span-2"><label class="label">เลขประจำตัวประชาชน (13 หลัก)</label><input class="input tabular-nums" name="citizen_id" maxlength="13" value="${esc(s ? s.citizen_id : '')}" ${s ? 'disabled' : ''} required></div>
+      <div><label class="label">เลขประจำตัวนักเรียน</label><input class="input" name="student_code" value="${esc(s ? s.student_code : '')}"></div>
+      <div><label class="label">คำนำหน้า</label><input class="input" name="prefix" list="pfx" value="${esc(s ? s.prefix : '')}"><datalist id="pfx"><option>เด็กชาย<option>เด็กหญิง<option>นาย<option>นางสาว</datalist></div>
+      <div><label class="label">ชื่อ</label><input class="input" name="first_name" value="${esc(s ? s.first_name : '')}" required></div>
+      <div><label class="label">นามสกุล</label><input class="input" name="last_name" value="${esc(s ? s.last_name : '')}"></div>
+      <div><label class="label">เพศ</label><select class="input" name="gender">${opts(['ชาย', 'หญิง'], s ? s.gender : '', '-')}</select></div>
+      <div><label class="label">วันเกิด (วว/ดด/ปปปป พ.ศ.)</label><input class="input" name="birth_date" placeholder="01/05/2558" value="${esc(s ? s.birth_date : '')}"></div>
+      <div><label class="label">เลขที่</label><input class="input" name="number" value="${esc(s ? s.number : '')}"></div>
+      <div><label class="label">ชั้น</label><select class="input" name="grade">${opts(GRADE_LEVELS, s ? s.grade : '')}</select></div>
+      <div><label class="label">ห้อง</label><input class="input" name="room" value="${esc(s ? s.room : '1')}" required></div>
+      <div><label class="label">สถานะ</label><select class="input" name="status">${opts(STUDENT_STATUSES, s ? s.status : 'กำลังศึกษา')}</select></div>
+      <div class="sm:col-span-3"><label class="label">หมายเหตุ</label><input class="input" name="note" value="${esc(s ? s.note : '')}"></div></form>
+      ${s ? `<div class="text-xs text-slate-400 mt-3">สถานะล่าสุดเมื่อ ${esc(s.status_date || '-')} · แก้ไขล่าสุด ${esc(s.updated_at || '-')}</div>` : ''}`,
+      footer: `${s ? '<button class="btn-ghost !text-rose-600 mr-auto" id="stDel">ลบ</button>' : ''}<button class="btn-outline" data-close>ยกเลิก</button><button class="btn" id="stSave">บันทึก</button>` });
+    $('#stSave').onclick = async () => {
+      const p = Object.fromEntries(new FormData($('#stf')).entries());
+      if (s) p.citizen_id = s.citizen_id; else p.is_new = true;
+      p.birth_date = normDate(p.birth_date);
+      if (!s && !validThaiId(p.citizen_id) && !(await confirmBox('เลขประจำตัวประชาชนไม่ผ่านการตรวจสอบหลักสุดท้าย (check digit) ต้องการบันทึกต่อหรือไม่?'))) return;
+      const saved = await run(() => api('saveStudent', p));
+      const i = S.students.findIndex(x => x.citizen_id === saved.citizen_id);
+      if (i >= 0) S.students[i] = saved; else S.students.push(saved);
+      m.close(); toast('บันทึกข้อมูลนักเรียนแล้ว'); filterOpts(); draw();
+    };
+    if (s) $('#stDel').onclick = async () => {
+      if (!(await confirmBox(`ลบ ${fullName(s)} ออกจากทะเบียน?`, { danger: true, ok: 'ลบ' }))) return;
+      await run(() => api('deleteStudent', { citizen_id: s.citizen_id }));
+      S.students = S.students.filter(x => x.citizen_id !== s.citizen_id); m.close(); draw();
+    };
+  };
+  filterOpts(); draw();
+};
+
+function importStudentsModal(done) {
+  let parsed = null;
+  const m = modal({ title: 'นำเข้าข้อมูลนักเรียนจากไฟล์ DMC (Excel / CSV)', size: 'max-w-5xl', body: `
+    <div class="space-y-4">
+      <div class="rounded-xl bg-slate-50 p-4 text-sm text-slate-600 space-y-1">
+        <div>1) ส่งออกรายชื่อนักเรียนจากระบบ DMC เป็น Excel/CSV แล้วเลือกไฟล์ด้านล่าง (ระบบค้นหาแถวหัวตารางและจับคู่คอลัมน์ให้อัตโนมัติ)</div>
+        <div>2) ตรวจสอบตัวอย่างข้อมูล แล้วกด "นำเข้า" — นักเรียนที่มีอยู่แล้วจะถูกอัปเดตข้อมูล (อ้างอิงเลขประจำตัวประชาชน)</div>
+        <div class="text-amber-700">หากเปิดไฟล์ CSV ด้วย Excel แล้วบันทึกซ้ำ เลข 13 หลักอาจกลายเป็น 1.1E+12 — แนะนำใช้ไฟล์ต้นฉบับจาก DMC</div></div>
+      <input type="file" id="impFile" accept=".xlsx,.xls,.csv" class="block w-full text-sm file:mr-3 file:rounded-xl file:border-0 file:bg-brand-600 file:px-4 file:py-2 file:text-white">
+      <div id="impMap"></div><div id="impPreview"></div>
+      <div id="impOpts" class="hidden grid sm:grid-cols-3 gap-3 text-sm">
+        <div><label class="label">สถานะของนักเรียนใหม่</label><select id="impNew" class="input">${opts(['กำลังศึกษา', 'ย้ายเข้า'], 'กำลังศึกษา')}</select></div>
+        <label class="flex items-start gap-2 pt-5"><input type="checkbox" id="impReact" class="mt-1"> นักเรียนที่เคยย้ายออก/ลาออกแต่พบในไฟล์ ให้เปลี่ยนเป็น "ย้ายเข้า"</label>
+        <label class="flex items-start gap-2 pt-5 sm:col-span-3 hidden" id="impNoWrap"><input type="checkbox" id="impNo" class="mt-1" checked> ไฟล์ไม่มีคอลัมน์ "เลขที่" — กำหนดเลขที่ให้อัตโนมัติตามลำดับในไฟล์ แยกแต่ละห้อง (ช่องที่มี *) · ไม่เลือก = คงเลขที่เดิมในระบบ</label>
+        <label class="flex items-start gap-2 pt-5 sm:col-span-3 hidden" id="impHWrap"><input type="checkbox" id="impH" class="mt-1" checked> นำ <b>น้ำหนัก/ส่วนสูง</b> จากไฟล์ไปเป็นค่าตั้งต้นของ ${esc(termLabel(curTerm()))} — ครูประจำชั้นกรอกค่าที่ชั่ง/วัดใหม่ทับได้ (ไม่ทับค่าที่ครูกรอกไว้แล้ว)</label>
+        <label class="flex items-start gap-2 pt-5"><input type="checkbox" id="impMiss" class="mt-1"> นักเรียนเดิมในระดับชั้นเดียวกันที่ <b>ไม่พบในไฟล์</b> ให้เปลี่ยนเป็น "ย้ายออก"</label></div>
+      <div id="impResult"></div>
+    </div>`, footer: `<button class="btn-outline" data-close>ปิด</button><button class="btn" id="impGo" disabled>${icon('upload', 'w-4 h-4')}นำเข้า</button>` });
+  $('#impFile').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const { headers, rows } = await run(() => readSheetFile(f, ['ชื่อ']), 'กำลังอ่านไฟล์...');
+      const map = mapHeaders(headers, DMC_STUDENT_ALIASES);
+      const idCol = detectCitizenColumn(headers, rows);
+      if (idCol) {
+        Object.keys(map).forEach(k => { if (map[k] === idCol) delete map[k]; });
+        map.citizen_id = idCol;
+        if (!map.student_code) map.student_code = headers.find(h => h !== idCol && /^(เลขประจำตัวนักเรียน|รหัสนักเรียน)/.test(h));
+      }
+      const autoNo = !map.number, noCounter = {};
+      const exist = new Set((S.students || []).map(s => s.citizen_id)), seen = new Set();
+      const stat = { total: rows.length, valid: 0, sci: 0, bad: 0, dup: 0, chk: 0, add: 0, upd: 0 };
+      const out = rows.map(r => {
+        const g = map.grade ? r[map.grade] : ''; let grade = normGrade(g), room = map.room ? String(r[map.room]).trim() : '';
+        const gm = String(g).match(/^(.+?)\s*\/\s*(\d+)$/); if (gm) { grade = normGrade(gm[1]); if (!room) room = gm[2]; }
+        const prefix = map.prefix ? String(r[map.prefix]).trim() : '';
+        const n = normId(map.citizen_id ? r[map.citizen_id] : '');
+        const o = { _line: r._line, citizen_id: n.id, student_code: map.student_code ? String(r[map.student_code]).trim() : '', prefix,
+          first_name: map.first_name ? String(r[map.first_name]).trim() : '', last_name: map.last_name ? String(r[map.last_name]).trim() : '',
+          gender: normGender(map.gender ? r[map.gender] : '', prefix), birth_date: normDate(map.birth_date ? r[map.birth_date] : ''),
+          grade, room: room.replace(/^0+(?=\d)/, ''), number: map.number ? String(r[map.number]).trim() : '',
+          weight: map.weight ? String(r[map.weight]).trim() : '', height: map.height ? String(r[map.height]).trim() : '' };
+        if (autoNo && o.grade && o.room) { const k = o.grade + '/' + o.room; noCounter[k] = (noCounter[k] || 0) + 1; o._autoNo = String(noCounter[k]); }
+        o._issue = n.sci ? 'เลขถูกแปลงเป็นเลขวิทยาศาสตร์' : !n.id ? 'เลขบัตรไม่ถูกต้อง' : seen.has(n.id) ? 'ซ้ำในไฟล์' : (!o.first_name || !o.grade || !o.room) ? 'ข้อมูลไม่ครบ' : '';
+        if (n.sci) stat.sci++; else if (!n.id) stat.bad++; else if (seen.has(n.id)) stat.dup++;
+        if (!o._issue) { stat.valid++; seen.add(n.id); exist.has(n.id) ? stat.upd++ : stat.add++; if (/^\d{13}$/.test(n.id) && !validThaiId(n.id)) { stat.chk++; o._warn = 'check digit ไม่ถูกต้อง'; } }
+        return o;
+      });
+      parsed = out;
+      const fl = { citizen_id: 'เลขประจำตัวประชาชน', student_code: 'เลขประจำตัวนักเรียน', prefix: 'คำนำหน้า', first_name: 'ชื่อ', last_name: 'นามสกุล', gender: 'เพศ', birth_date: 'วันเกิด', grade: 'ชั้น', room: 'ห้อง', number: 'เลขที่' };
+      $('#impMap').innerHTML = `<div class="text-sm font-medium mb-2">การจับคู่คอลัมน์</div><div class="flex flex-wrap gap-2">${Object.keys(fl).map(k => `<span class="chip ${map[k] ? '' : '!bg-rose-50 !border-rose-200 !text-rose-600'}">${fl[k]} ← ${map[k] ? esc(map[k]) : 'ไม่พบ'}</span>`).join('')}</div>`;
+      $('#impPreview').innerHTML = `
+        <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 my-3 text-center text-sm">
+          <div class="rounded-xl bg-slate-50 p-2"><div class="text-xl font-bold">${stat.total}</div>แถวในไฟล์</div>
+          <div class="rounded-xl bg-emerald-50 p-2"><div class="text-xl font-bold text-emerald-700">${stat.add}</div>นักเรียนใหม่</div>
+          <div class="rounded-xl bg-sky-50 p-2"><div class="text-xl font-bold text-sky-700">${stat.upd}</div>มีอยู่แล้ว (อัปเดต)</div>
+          <div class="rounded-xl bg-rose-50 p-2"><div class="text-xl font-bold text-rose-700">${stat.total - stat.valid}</div>มีปัญหา (ข้าม)</div>
+          <div class="rounded-xl bg-amber-50 p-2"><div class="text-xl font-bold text-amber-700">${stat.chk}</div>เตือน check digit</div></div>
+        <div class="overflow-auto max-h-72 border rounded-xl"><table class="tbl"><thead class="sticky top-0"><tr><th>แถว</th><th>เลขประจำตัวประชาชน</th><th>รหัส</th><th>ชื่อ-สกุล</th><th>เพศ</th><th>วันเกิด</th><th>ชั้น/ห้อง</th><th>เลขที่</th><th>ตรวจสอบ</th></tr></thead><tbody>
+        ${[...out].sort((a, b) => (b._issue ? 1 : 0) - (a._issue ? 1 : 0)).slice(0, 300).map(o => `<tr class="${o._issue ? 'bg-rose-50' : ''}"><td>${o._line}</td><td class="tabular-nums">${esc(o.citizen_id)}</td><td>${esc(o.student_code)}</td>
+          <td>${esc(o.prefix + o.first_name + ' ' + o.last_name)}</td><td>${esc(o.gender)}</td><td>${esc(o.birth_date)}</td><td>${esc(o.grade)}/${esc(o.room)}</td><td>${esc(o.number || o._autoNo || '')}${!o.number && o._autoNo ? '<span class="text-slate-300">*</span>' : ''}</td>
+          <td class="text-xs ${o._issue ? 'text-rose-600' : 'text-amber-600'}">${esc(o._issue || o._warn || '✓')}</td></tr>`).join('')}</tbody></table></div>`;
+      $('#impOpts').classList.remove('hidden');
+      $('#impNoWrap').classList.toggle('hidden', !autoNo);
+      $('#impHWrap').classList.toggle('hidden', !(map.weight && map.height));
+      $('#impGo').disabled = !stat.valid;
+    } catch (err) { toast('อ่านไฟล์ไม่สำเร็จ: ' + (err.message || err), 'err'); }
+  };
+  $('#impGo').onclick = async () => {
+    const useAuto = !$('#impNoWrap').classList.contains('hidden') && $('#impNo').checked;
+    const rows = parsed.filter(o => !o._issue).map(o => { const c = Object.assign({}, o); if (useAuto && !c.number) c.number = c._autoNo || ''; delete c._issue; delete c._warn; delete c._autoNo; return c; });
+    if (!(await confirmBox(`นำเข้าข้อมูลนักเรียน ${rows.length} คน?${$('#impMiss').checked ? '\nนักเรียนที่ไม่พบในไฟล์จะถูกเปลี่ยนเป็น "ย้ายออก"' : ''}`))) return;
+    const r = await run(() => api('importStudents', { rows, new_status: $('#impNew').value, reactivate: $('#impReact').checked, mark_missing: $('#impMiss').checked,
+      health_term: !$('#impHWrap').classList.contains('hidden') && $('#impH').checked ? S.termId : '' }), 'กำลังนำเข้าข้อมูล...');
+    $('#impResult').innerHTML = `<div class="rounded-xl bg-emerald-50 border border-emerald-200 p-4 text-sm space-y-1">
+      <div class="font-semibold text-emerald-800">นำเข้าเรียบร้อย</div>
+      <div>เพิ่มใหม่ ${r.added} · อัปเดต ${r.updated} · ไม่เปลี่ยนแปลง ${r.unchanged} · กลับเข้าเรียน ${r.reactivated} · ข้าม ${r.invalid.length + r.duplicates.length}</div>
+      ${r.health || r.health_kept ? `<div>น้ำหนัก/ส่วนสูงตั้งต้นจาก DMC ${r.health} คน${r.health_kept ? ` · คงค่าที่ครูกรอกไว้แล้ว ${r.health_kept} คน` : ''}</div>` : ''}
+      ${r.missing.length ? `<details class="mt-2"><summary class="cursor-pointer text-amber-700">นักเรียนเดิมที่ไม่พบในไฟล์ ${r.missing.length} คน ${r.marked_out ? '(เปลี่ยนเป็นย้ายออกแล้ว)' : '(ยังไม่ได้เปลี่ยนสถานะ)'}</summary>
+        <div class="max-h-40 overflow-auto mt-1">${r.missing.map(x => `<div>${esc(x.grade)}/${esc(x.room)} ${esc(x.name)} (${esc(x.citizen_id)})</div>`).join('')}</div></details>` : ''}</div>`;
+    $('#impGo').disabled = true; toast('นำเข้าข้อมูลนักเรียนเรียบร้อย');
+    if (done) done();
+  };
+}
+
+/* ---------------------------- บัญชีครู ---------------------------- */
+const TEACHER_ALIASES = { username: ['ชื่อผู้ใช้', 'username', 'user'], prefix: ['คำนำหน้า', 'คำนำหน้าชื่อ', 'prefix'], first_name: ['ชื่อ', 'first_name'],
+  last_name: ['นามสกุล', 'last_name'], position: ['ตำแหน่ง', 'position'], department: ['กลุ่มสาระ', 'กลุ่มสาระการเรียนรู้', 'ฝ่าย', 'department'],
+  phone: ['โทรศัพท์', 'เบอร์โทร', 'phone'], email: ['อีเมล', 'email'], role: ['สิทธิ์', 'role'], password: ['รหัสผ่าน', 'password'] };
+VIEWS.a_teachers = async (el) => {
+  setTitle('บัญชีครูและผู้ใช้งาน');
+  const [users, work] = await Promise.all([api('listUsers'), api('myWork', { term_id: S.termId, all: true })]);
+  let list = users, q = '';
+  const countA = id => work.assignments.filter(a => a.teacher_id === id).length;
+  const hrOf = id => work.homerooms.filter(h => h.teacher_id === id || h.teacher2_id === id).map(h => `${h.grade}/${h.room}`).join(', ');
+  el.innerHTML = `<div class="space-y-4 fade-in">
+    <div class="card p-3 flex flex-wrap gap-2"><div class="relative flex-1 min-w-[200px]"><span class="absolute left-3 top-2.5 text-slate-400">${icon('search', 'w-4 h-4')}</span><input id="uQ" class="input !pl-9" placeholder="ค้นหาชื่อครู / ชื่อผู้ใช้ / กลุ่มสาระ"></div>
+      <button class="btn-outline" id="uTpl">${icon('download', 'w-4 h-4')}<span class="hidden sm:inline">แบบฟอร์มนำเข้า</span></button>
+      <button class="btn-outline" id="uImp">${icon('upload', 'w-4 h-4')}นำเข้าจาก Excel</button>
+      <button class="btn" id="uAdd">${icon('plus', 'w-4 h-4')}เพิ่มครู</button></div>
+    <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>ชื่อ - นามสกุล</th><th>ชื่อผู้ใช้</th><th>ตำแหน่ง / กลุ่มสาระ</th><th>สิทธิ์</th><th>งานสอน (ภาคนี้)</th><th>ครูประจำชั้น</th><th>สถานะ</th><th></th></tr></thead><tbody id="uBody"></tbody></table></div>
+    <p class="text-xs text-slate-500">สิทธิ์ "ครูผู้สอน" และ "ครูประจำชั้น" กำหนดผ่านเมนู <b>มอบหมายงานสอน</b> · บัญชีใหม่และบัญชีที่รีเซ็ตรหัสผ่านจะถูกบังคับให้เปลี่ยนรหัสเมื่อเข้าใช้ครั้งแรก</p></div>`;
+  const draw = () => {
+    $('#uBody').innerHTML = list.filter(u => !q || `${fullName(u)} ${u.username} ${u.department}`.toLowerCase().includes(q)).map(u => `<tr class="${u.active === 'FALSE' ? 'opacity-50' : ''}">
+      <td class="font-medium">${esc(fullName(u))}</td><td class="text-sm">${esc(u.username)}</td>
+      <td class="text-sm">${esc(u.position || '-')}<div class="text-xs text-slate-400">${esc(u.department || '')}</div></td>
+      <td>${u.role === 'ADMIN' ? '<span class="badge bg-violet-100 text-violet-700">ผู้ดูแลระบบ</span>' : '<span class="badge bg-slate-100 text-slate-600">ครู</span>'}</td>
+      <td class="text-center">${countA(u.user_id) || '-'}</td><td class="text-sm">${esc(hrOf(u.user_id) || '-')}</td>
+      <td>${u.active === 'FALSE' ? '<span class="badge bg-slate-200">ปิดใช้งาน</span>' : '<span class="badge bg-emerald-100 text-emerald-700">ใช้งาน</span>'}</td>
+      <td class="text-right whitespace-nowrap"><button class="btn-ghost !p-1.5" title="รีเซ็ตรหัสผ่าน" data-reset="${u.user_id}">${icon('key', 'w-4 h-4')}</button>
+        <button class="btn-ghost !p-1.5" data-edit="${u.user_id}">${icon('edit', 'w-4 h-4')}</button></td></tr>`).join('') || `<tr><td colspan="8">${emptyState('ไม่พบข้อมูล')}</td></tr>`;
+  };
+  const refreshTeachers = () => { S.teachers = list.filter(x => x.active !== 'FALSE').map(x => ({ user_id: x.user_id, name: fullName(x), role: x.role, department: x.department })); };
+  $('#uQ').oninput = debounce(e => { q = e.target.value.trim().toLowerCase(); draw(); });
+  $('#uAdd').onclick = () => userModal(null);
+  on(el, 'click', '[data-edit]', (e, b) => userModal(list.find(u => u.user_id === b.dataset.edit)));
+  on(el, 'click', '[data-reset]', async (e, b) => {
+    const u = list.find(x => x.user_id === b.dataset.reset);
+    const m = modal({ title: 'รีเซ็ตรหัสผ่าน', size: 'max-w-md', body: `<p class="text-sm mb-3">ตั้งรหัสผ่านชั่วคราวให้ <b>${esc(fullName(u))}</b> (${esc(u.username)})</p>
+      <input class="input" id="rpw" placeholder="เว้นว่าง = ใช้รหัสเริ่มต้นของระบบ/ชื่อผู้ใช้">`, footer: `<button class="btn-outline" data-close>ยกเลิก</button><button class="btn" id="rgo">รีเซ็ต</button>` });
+    $('#rgo').onclick = async () => {
+      const r = await run(() => api('resetPassword', { user_id: u.user_id, password: $('#rpw').value }));
+      m.body.innerHTML = `<div class="rounded-xl bg-emerald-50 p-4 text-sm">รีเซ็ตเรียบร้อย<br>ชื่อผู้ใช้: <b>${esc(r.username)}</b><br>รหัสผ่านชั่วคราว: <b class="tabular-nums">${esc(r.password)}</b><br><span class="text-slate-500">ผู้ใช้จะถูกบังคับให้เปลี่ยนรหัสผ่านเมื่อเข้าสู่ระบบ</span></div>`;
+      $('#rgo').remove();
+    };
+  });
+  $('#uTpl').onclick = () => exportXlsx([['ชื่อผู้ใช้', 'คำนำหน้า', 'ชื่อ', 'นามสกุล', 'ตำแหน่ง', 'กลุ่มสาระ', 'โทรศัพท์', 'อีเมล', 'สิทธิ์', 'รหัสผ่าน'],
+    ['somchai.j', 'นาย', 'สมชาย', 'ใจดี', 'ครู', 'คณิตศาสตร์', '0812345678', 'somchai@school.ac.th', 'TEACHER', '']], 'แบบฟอร์มนำเข้าครู.xlsx', 'ครู');
+  $('#uImp').onclick = () => {
+    const m = modal({ title: 'นำเข้าข้อมูลครูจาก Excel', size: 'max-w-3xl', body: `<p class="text-sm text-slate-500 mb-3">ใช้แบบฟอร์มนำเข้า (ชื่อผู้ใช้เป็นภาษาอังกฤษ) · ชื่อผู้ใช้ที่มีอยู่แล้วจะอัปเดตข้อมูล · รหัสผ่านว่าง = ใช้รหัสเริ่มต้น/ชื่อผู้ใช้</p>
+      <input type="file" id="tiFile" accept=".xlsx,.xls,.csv" class="block w-full text-sm file:mr-3 file:rounded-xl file:border-0 file:bg-brand-600 file:px-4 file:py-2 file:text-white"><div id="tiPrev" class="mt-3"></div>`,
+      footer: `<button class="btn-outline" data-close>ปิด</button><button class="btn" id="tiGo" disabled>นำเข้า</button>` });
+    let rows = [];
+    $('#tiFile').onchange = async e => {
+      const { headers, rows: raw } = await run(() => readSheetFile(e.target.files[0], ['ชื่อ']));
+      const map = mapHeaders(headers, TEACHER_ALIASES);
+      rows = raw.map(r => { const o = { _line: r._line }; Object.keys(map).forEach(k => o[k] = String(r[map[k]] == null ? '' : r[map[k]]).trim()); o.role = /admin|ผู้ดูแล/i.test(o.role) ? 'ADMIN' : 'TEACHER'; return o; }).filter(o => o.username);
+      $('#tiPrev').innerHTML = `<div class="text-sm mb-2">พบ ${rows.length} รายการ</div><div class="max-h-64 overflow-auto border rounded-xl"><table class="tbl"><thead><tr><th>ชื่อผู้ใช้</th><th>ชื่อ-สกุล</th><th>ตำแหน่ง</th><th>กลุ่มสาระ</th><th>สิทธิ์</th></tr></thead><tbody>
+        ${rows.map(o => `<tr><td>${esc(o.username)}</td><td>${esc((o.prefix || '') + (o.first_name || '') + ' ' + (o.last_name || ''))}</td><td>${esc(o.position || '')}</td><td>${esc(o.department || '')}</td><td>${o.role}</td></tr>`).join('')}</tbody></table></div>`;
+      $('#tiGo').disabled = !rows.length;
+    };
+    $('#tiGo').onclick = async () => {
+      const r = await run(() => api('importUsers', { rows }));
+      list = await api('listUsers'); refreshTeachers(); draw();
+      $('#tiPrev').innerHTML = `<div class="rounded-xl bg-emerald-50 p-3 text-sm">เพิ่ม ${r.added} · อัปเดต ${r.updated}${r.errors.length ? `<div class="text-rose-600 mt-1">${r.errors.map(x => `แถว ${x.row}: ${esc(x.error)}`).join('<br>')}</div>` : ''}</div>`;
+      $('#tiGo').disabled = true;
+    };
+  };
+  const userModal = (u) => {
+    const m = modal({ title: u ? 'แก้ไขข้อมูลครู' : 'เพิ่มครู / ผู้ใช้งาน', size: 'max-w-2xl', body: `<form id="uf" class="grid sm:grid-cols-3 gap-3">
+      <div><label class="label">คำนำหน้า</label><input class="input" name="prefix" list="upfx" value="${esc(u ? u.prefix : '')}"><datalist id="upfx"><option>นาย<option>นาง<option>นางสาว<option>ว่าที่ร้อยตรี</datalist></div>
+      <div><label class="label">ชื่อ</label><input class="input" name="first_name" value="${esc(u ? u.first_name : '')}" required></div>
+      <div><label class="label">นามสกุล</label><input class="input" name="last_name" value="${esc(u ? u.last_name : '')}"></div>
+      <div><label class="label">ชื่อผู้ใช้ (ภาษาอังกฤษ)</label><input class="input" name="username" value="${esc(u ? u.username : '')}" required></div>
+      ${u ? '' : `<div><label class="label">รหัสผ่านเริ่มต้น</label><input class="input" name="password" placeholder="ว่าง = ชื่อผู้ใช้"></div>`}
+      <div><label class="label">สิทธิ์</label><select class="input" name="role">${opts([{ v: 'TEACHER', t: 'ครู' }, { v: 'ADMIN', t: 'ผู้ดูแลระบบ / นายทะเบียน' }], u ? u.role : 'TEACHER')}</select></div>
+      <div><label class="label">ตำแหน่ง</label><input class="input" name="position" value="${esc(u ? u.position : '')}"></div>
+      <div><label class="label">กลุ่มสาระ / ฝ่าย</label><input class="input" name="department" list="ula" value="${esc(u ? u.department : '')}"><datalist id="ula">${LEARNING_AREAS.map(a => `<option>${a}`).join('')}</datalist></div>
+      <div><label class="label">โทรศัพท์</label><input class="input" name="phone" value="${esc(u ? u.phone : '')}"></div>
+      <div><label class="label">อีเมล</label><input class="input" name="email" value="${esc(u ? u.email : '')}"></div>
+      ${u ? `<label class="flex items-center gap-2 text-sm pt-5"><input type="checkbox" name="active" ${u.active !== 'FALSE' ? 'checked' : ''}> เปิดใช้งานบัญชี</label>` : ''}</form>`,
+      footer: `${u ? '<button class="btn-ghost !text-rose-600 mr-auto" id="uDel">ลบ</button>' : ''}<button class="btn-outline" data-close>ยกเลิก</button><button class="btn" id="uSave">บันทึก</button>` });
+    $('#uSave').onclick = async () => {
+      const f = $('#uf'), p = Object.fromEntries(new FormData(f).entries());
+      if (u) { p.user_id = u.user_id; p.active = f.active.checked; }
+      list = await run(() => api('saveUser', p)); refreshTeachers(); m.close(); toast('บันทึกแล้ว'); draw();
+    };
+    if (u) $('#uDel').onclick = async () => {
+      if (!(await confirmBox(`ลบบัญชี ${fullName(u)}?`, { danger: true, ok: 'ลบ' }))) return;
+      list = await run(() => api('deleteUser', { user_id: u.user_id })); refreshTeachers(); m.close(); draw();
+    };
+  };
+  draw();
+};
+
+/* ---------------------------- หลักสูตรและรายวิชา ---------------------------- */
+VIEWS.a_subjects = async (el) => {
+  setTitle('หลักสูตรและรายวิชา');
+  let fg = '', q = '';
+  el.innerHTML = `<div class="space-y-4 fade-in">
+    <div class="card p-3 flex flex-wrap gap-2"><select id="jG" class="input !w-auto">${opts(GRADE_LEVELS, '', 'ทุกระดับชั้น')}</select>
+      <div class="relative flex-1 min-w-[200px]"><span class="absolute left-3 top-2.5 text-slate-400">${icon('search', 'w-4 h-4')}</span><input id="jQ" class="input !pl-9" placeholder="ค้นหารหัส / ชื่อวิชา"></div>
+      <button class="btn-outline" id="jTpl">${icon('download', 'w-4 h-4')}<span class="hidden sm:inline">แบบฟอร์ม</span></button>
+      <button class="btn-outline" id="jImp">${icon('upload', 'w-4 h-4')}นำเข้า CSV/Excel</button>
+      <button class="btn" id="jAdd">${icon('plus', 'w-4 h-4')}เพิ่มรายวิชา</button></div>
+    <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>รหัสวิชา</th><th>ชื่อวิชา</th><th>ชั้น</th><th>ประเภท</th><th>กลุ่มสาระ</th><th class="text-center">หน่วยกิต</th><th class="text-center">ชม./ภาค</th><th class="text-center">เก็บ : สอบ</th><th></th></tr></thead><tbody id="jBody"></tbody></table></div></div>`;
+  const draw = () => {
+    const list = S.subjects.filter(s => (!fg || s.grade === fg) && (!q || `${s.code} ${s.name}`.toLowerCase().includes(q)))
+      .sort((a, b) => (GRADE_LEVELS.indexOf(a.grade) - GRADE_LEVELS.indexOf(b.grade)) || a.code.localeCompare(b.code));
+    $('#jBody').innerHTML = list.map(s => `<tr class="${s.active === 'FALSE' ? 'opacity-50' : ''}"><td class="font-medium">${esc(s.code)}</td><td>${esc(s.name)}</td><td>${esc(s.grade)}</td>
+      <td><span class="badge ${s.type === 'พื้นฐาน' ? 'bg-sky-100 text-sky-700' : 'bg-violet-100 text-violet-700'}">${esc(s.type)}</span></td><td class="text-sm">${esc(s.learning_area)}</td>
+      <td class="text-center">${esc(s.credit)}</td><td class="text-center">${esc(s.hours)}</td><td class="text-center font-medium">${esc(s.ratio_collect)} : ${esc(s.ratio_exam)}</td>
+      <td class="text-right"><button class="btn-ghost !p-1.5" data-edit="${s.subject_id}">${icon('edit', 'w-4 h-4')}</button></td></tr>`).join('') || `<tr><td colspan="9">${emptyState('ยังไม่มีรายวิชา')}</td></tr>`;
+  };
+  $('#jG').onchange = e => { fg = e.target.value; draw(); };
+  $('#jQ').oninput = debounce(e => { q = e.target.value.trim().toLowerCase(); draw(); });
+  $('#jAdd').onclick = () => subjModal(null);
+  $('#jTpl').onclick = () => {
+    const aoa = [SUBJECT_TEMPLATE_HEADERS, ['ท14101', 'ภาษาไทย 4', 'ป.4', 'พื้นฐาน', 'ภาษาไทย', 4, 160, 70, 30],
+      ['ค14101', 'คณิตศาสตร์ 4', 'ป.4', 'พื้นฐาน', 'คณิตศาสตร์', 4, 160, 70, 30], ['อ14201', 'ภาษาอังกฤษเพื่อการสื่อสาร', 'ป.4', 'เพิ่มเติม', 'ภาษาต่างประเทศ', 1, 40, 80, 20]];
+    exportCsv(aoa, 'แบบฟอร์มนำเข้ารายวิชา.csv');
+  };
+  $('#jImp').onclick = () => importSubjectsModal(() => { draw(); });
+  on(el, 'click', '[data-edit]', (e, b) => subjModal(S.subjects.find(s => s.subject_id === b.dataset.edit)));
+  const subjModal = (s) => {
+    const m = modal({ title: s ? 'แก้ไขรายวิชา' : 'เพิ่มรายวิชา', size: 'max-w-2xl', body: `<form id="jf" class="grid sm:grid-cols-3 gap-3">
+      <div><label class="label">รหัสวิชา</label><input class="input" name="code" value="${esc(s ? s.code : '')}" required></div>
+      <div class="sm:col-span-2"><label class="label">ชื่อวิชา</label><input class="input" name="name" value="${esc(s ? s.name : '')}" required></div>
+      <div><label class="label">ระดับชั้น</label><select class="input" name="grade">${opts(GRADE_LEVELS, s ? s.grade : fg || 'ป.1')}</select></div>
+      <div><label class="label">ประเภทวิชา</label><select class="input" name="type">${opts(['พื้นฐาน', 'เพิ่มเติม'], s ? s.type : 'พื้นฐาน')}</select></div>
+      <div><label class="label">กลุ่มสาระการเรียนรู้</label><select class="input" name="learning_area">${opts(LEARNING_AREAS, s ? s.learning_area : '')}</select></div>
+      <div><label class="label">เวลาเรียน (ชม./ภาคเรียน หรือ /ปี)</label><input type="number" class="input" name="hours" value="${esc(s ? s.hours : '')}"></div>
+      <div><label class="label">หน่วยกิต / น้ำหนักวิชา</label><input type="number" step="0.5" class="input" name="credit" value="${esc(s ? s.credit : '')}" required></div>
+      <div class="flex items-end"><button type="button" class="btn-ghost !text-xs" id="jCalc">คำนวณจาก ชม. (40 ชม. = 1 นก.)</button></div>
+      <div class="sm:col-span-3 rounded-xl bg-slate-50 p-3"><label class="label">สัดส่วนคะแนนมาตรฐาน (เก็บ : สอบปลายภาค)</label>
+        <div class="flex flex-wrap items-center gap-2"><input type="number" class="input !w-24" name="ratio_collect" value="${esc(s ? s.ratio_collect : 70)}"><span>:</span><input type="number" class="input !w-24" name="ratio_exam" value="${esc(s ? s.ratio_exam : 30)}">
+        ${[[70, 30], [80, 20], [60, 40], [50, 50]].map(r => `<button type="button" class="chip hover:bg-brand-50" data-ratio="${r[0]}">${r[0]}:${r[1]}</button>`).join('')}</div>
+        ${s ? '<p class="text-xs text-amber-700 mt-2">เปลี่ยนสัดส่วนแล้วระบบจะคำนวณคะแนนของห้องที่ยังไม่ล็อกใหม่ทั้งหมด</p>' : ''}</div>
+      ${s ? `<label class="flex items-center gap-2 text-sm"><input type="checkbox" name="active" ${s.active !== 'FALSE' ? 'checked' : ''}> เปิดใช้งาน</label>` : ''}</form>`,
+      footer: `${s ? '<button class="btn-ghost !text-rose-600 mr-auto" id="jDel">ลบ</button>' : ''}<button class="btn-outline" data-close>ยกเลิก</button><button class="btn" id="jSave">บันทึก</button>` });
+    const f = $('#jf');
+    on(f, 'click', '[data-ratio]', (e, b) => { f.ratio_collect.value = b.dataset.ratio; f.ratio_exam.value = 100 - b.dataset.ratio; });
+    f.ratio_collect.oninput = () => f.ratio_exam.value = 100 - (+f.ratio_collect.value || 0);
+    $('#jCalc').onclick = () => { if (f.hours.value) f.credit.value = Math.round(f.hours.value / 40 * 2) / 2; };
+    $('#jSave').onclick = async () => {
+      const p = Object.fromEntries(new FormData(f).entries());
+      if (s) { p.subject_id = s.subject_id; p.active = f.active.checked; }
+      S.subjects = await run(() => api('saveSubject', p)); m.close(); toast('บันทึกรายวิชาแล้ว'); draw();
+    };
+    if (s) $('#jDel').onclick = async () => {
+      if (!(await confirmBox(`ลบรายวิชา ${s.code} ${s.name}?`, { danger: true, ok: 'ลบ' }))) return;
+      S.subjects = await run(() => api('deleteSubject', { subject_id: s.subject_id })); m.close(); draw();
+    };
+  };
+  draw();
+};
+
+/* ---------- นำเข้ารายวิชาจาก CSV / Excel ---------- */
+const SUBJECT_TEMPLATE_HEADERS = ['รหัสวิชา', 'ชื่อวิชา', 'ชั้น', 'ประเภท', 'กลุ่มสาระ', 'หน่วยกิต', 'เวลาเรียน', 'คะแนนเก็บ', 'คะแนนสอบ'];
+const SUBJECT_ALIASES = {
+  code: ['รหัสวิชา', 'รหัส', 'code'], name: ['ชื่อวิชา', 'รายวิชา', 'ชื่อรายวิชา', 'name'], grade: ['ชั้น', 'ระดับชั้น', 'grade'],
+  type: ['ประเภท', 'ประเภทวิชา', 'type'], learning_area: ['กลุ่มสาระ', 'กลุ่มสาระการเรียนรู้', 'learning_area'],
+  credit: ['หน่วยกิต', 'น้ำหนัก', 'น้ำหนักวิชา', 'credit'], hours: ['เวลาเรียน', 'ชั่วโมง', 'ชม.', 'hours'],
+  ratio_collect: ['คะแนนเก็บ', 'สัดส่วนเก็บ', 'เก็บ', 'ratio_collect'], ratio_exam: ['คะแนนสอบ', 'สัดส่วนสอบ', 'สอบ', 'ratio_exam']
+};
+const AREA_BY_LETTER = { 'ท': 'ภาษาไทย', 'ค': 'คณิตศาสตร์', 'ว': 'วิทยาศาสตร์และเทคโนโลยี', 'ส': 'สังคมศึกษา ศาสนาและวัฒนธรรม', 'พ': 'สุขศึกษาและพลศึกษา',
+  'ศ': 'ศิลปะ', 'ง': 'การงานอาชีพ', 'อ': 'ภาษาต่างประเทศ', 'จ': 'ภาษาต่างประเทศ', 'ญ': 'ภาษาต่างประเทศ', 'ฝ': 'ภาษาต่างประเทศ', 'ข': 'ภาษาต่างประเทศ', 'ก': 'ภาษาต่างประเทศ' };
+/** เดาชั้น/ประเภท/กลุ่มสาระจากรหัสวิชาตามโครงสร้างรหัส สพฐ. (เช่น ค14101 = คณิต ป.4 พื้นฐาน) ใช้เมื่อไฟล์ไม่ได้ระบุ */
+function inferFromCode(code) {
+  const m = String(code || '').trim().match(/^([ก-ฮ])([1-3])([0-6])([12])\d{2}/);
+  if (!m) return {};
+  const lv = +m[2], yr = +m[3];
+  const grade = lv === 1 && yr >= 1 ? 'ป.' + yr : lv === 2 && yr >= 1 && yr <= 3 ? 'ม.' + yr : lv === 3 && yr >= 1 && yr <= 3 ? 'ม.' + (yr + 3) : '';
+  return { grade, type: m[4] === '1' ? 'พื้นฐาน' : 'เพิ่มเติม', learning_area: AREA_BY_LETTER[m[1]] || '' };
+}
+function importSubjectsModal(done) {
+  let parsed = [];
+  const m = modal({ title: 'นำเข้ารายวิชาจาก CSV / Excel', size: 'max-w-5xl', body: `
+    <div class="space-y-4">
+      <div class="rounded-xl bg-slate-50 p-4 text-sm text-slate-600 space-y-1">
+        <div>คอลัมน์: <b>${SUBJECT_TEMPLATE_HEADERS.join(', ')}</b> (กดปุ่ม "แบบฟอร์ม" เพื่อดาวน์โหลดตัวอย่าง)</div>
+        <div>• ไม่ระบุ ชั้น / ประเภท / กลุ่มสาระ → ระบบเดาจากรหัสวิชา เช่น ค14101 = คณิตศาสตร์ ป.4 พื้นฐาน, อ21201 = ภาษาต่างประเทศ ม.1 เพิ่มเติม</div>
+        <div>• ไม่ระบุหน่วยกิต → คำนวณจากเวลาเรียน (40 ชม. = 1 หน่วยกิต) · ไม่ระบุสัดส่วน → 70:30</div>
+        <div>• รายวิชาที่มี <b>รหัสวิชา + ชั้น</b> ซ้ำกับในระบบจะถูกอัปเดต ไม่สร้างซ้ำ</div></div>
+      <input type="file" id="siFile" accept=".csv,.xlsx,.xls" class="block w-full text-sm file:mr-3 file:rounded-xl file:border-0 file:bg-brand-600 file:px-4 file:py-2 file:text-white">
+      <div id="siPrev"></div><div id="siRes"></div></div>`,
+    footer: `<button class="btn-outline" data-close>ปิด</button><button class="btn" id="siGo" disabled>${icon('upload', 'w-4 h-4')}นำเข้า</button>` });
+  $('#siFile').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const { headers, rows } = await run(() => readSheetFile(f, ['รหัส']), 'กำลังอ่านไฟล์...');
+      const map = mapHeaders(headers, SUBJECT_ALIASES);
+      if (!map.code || !map.name) return toast('ไม่พบคอลัมน์ "รหัสวิชา" หรือ "ชื่อวิชา"', 'err');
+      const val = (r, k) => map[k] ? String(r[map[k]] == null ? '' : r[map[k]]).trim() : '';
+      const exist = new Set(S.subjects.map(s => s.code + '|' + s.grade));
+      parsed = rows.map(r => {
+        const code = val(r, 'code'), inf = inferFromCode(code);
+        const typeRaw = val(r, 'type');
+        const o = { _line: r._line, code, name: val(r, 'name'), grade: normGrade(val(r, 'grade')) || inf.grade || '',
+          type: /เพิ่ม/.test(typeRaw) ? 'เพิ่มเติม' : /พื้น/.test(typeRaw) ? 'พื้นฐาน' : (inf.type || 'พื้นฐาน'),
+          learning_area: val(r, 'learning_area') || inf.learning_area || '', credit: val(r, 'credit'), hours: val(r, 'hours'),
+          ratio_collect: val(r, 'ratio_collect').replace('%', ''), ratio_exam: val(r, 'ratio_exam').replace('%', '') };
+        if (o.ratio_collect && !o.ratio_exam) o.ratio_exam = String(100 - +o.ratio_collect);
+        if (o.ratio_exam && !o.ratio_collect) o.ratio_collect = String(100 - +o.ratio_exam);
+        if (!o.credit && o.hours) o.credit = String(Math.round(+o.hours / 40 * 2) / 2);
+        o._issue = !o.code || !o.name ? 'ไม่มีรหัส/ชื่อวิชา' : !GRADE_LEVELS.includes(o.grade) ? 'ระบุชั้นไม่ได้' : (o.credit === '' || isNaN(o.credit)) ? 'ไม่มีหน่วยกิต/เวลาเรียน'
+          : (o.ratio_collect && Math.abs(+o.ratio_collect + +o.ratio_exam - 100) > 0.001) ? 'สัดส่วนไม่รวม 100' : '';
+        o._status = o._issue ? '' : exist.has(o.code + '|' + o.grade) ? 'อัปเดต' : 'ใหม่';
+        return o;
+      });
+      const ok = parsed.filter(o => !o._issue);
+      $('#siPrev').innerHTML = `<div class="flex flex-wrap gap-2 text-sm mb-2"><span class="badge bg-emerald-100 text-emerald-700">ใหม่ ${ok.filter(o => o._status === 'ใหม่').length}</span>
+        <span class="badge bg-sky-100 text-sky-700">อัปเดต ${ok.filter(o => o._status === 'อัปเดต').length}</span><span class="badge bg-rose-100 text-rose-700">มีปัญหา ${parsed.length - ok.length}</span></div>
+        <div class="overflow-auto max-h-80 border rounded-xl"><table class="tbl"><thead class="sticky top-0"><tr><th>แถว</th><th>รหัส</th><th>ชื่อวิชา</th><th>ชั้น</th><th>ประเภท</th><th>กลุ่มสาระ</th><th>นก.</th><th>ชม.</th><th>เก็บ:สอบ</th><th>ผล</th></tr></thead><tbody>
+        ${[...parsed].sort((a, b) => (b._issue ? 1 : 0) - (a._issue ? 1 : 0)).map(o => `<tr class="${o._issue ? 'bg-rose-50' : ''}"><td>${o._line}</td><td class="font-medium">${esc(o.code)}</td><td>${esc(o.name)}</td><td>${esc(o.grade)}</td><td>${esc(o.type)}</td>
+          <td class="text-xs">${esc(o.learning_area)}</td><td>${esc(o.credit)}</td><td>${esc(o.hours)}</td><td>${esc(o.ratio_collect || 70)}:${esc(o.ratio_exam || 30)}</td>
+          <td class="text-xs ${o._issue ? 'text-rose-600' : 'text-slate-500'}">${esc(o._issue || o._status)}</td></tr>`).join('')}</tbody></table></div>`;
+      $('#siGo').disabled = !ok.length;
+    } catch (err) { toast('อ่านไฟล์ไม่สำเร็จ: ' + (err.message || err), 'err'); }
+  };
+  $('#siGo').onclick = async () => {
+    const rows = parsed.filter(o => !o._issue).map(o => { const c = Object.assign({}, o); delete c._issue; delete c._status; return c; });
+    const r = await run(() => api('importSubjects', { rows }), 'กำลังนำเข้ารายวิชา...');
+    S.subjects = r.subjects;
+    $('#siRes').innerHTML = `<div class="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-sm">เพิ่มใหม่ ${r.added} · อัปเดต ${r.updated}${r.errors.length ? `<div class="text-rose-600 mt-1">${r.errors.map(x => `แถว ${x.row}: ${esc(x.error)}`).join('<br>')}</div>` : ''}</div>`;
+    $('#siGo').disabled = true; toast('นำเข้ารายวิชาเรียบร้อย');
+    if (done) done();
+  };
+}
+
+/* ---------------------------- ส่งออกข้อมูลน้ำหนัก/ส่วนสูงทั้งโรงเรียน (อัปเดต DMC) ---------------------------- */
+VIEWS.a_dmc = async (el) => {
+  const term = curTerm();
+  setTitle('ส่งออกข้อมูล DMC · ' + termLabel(term));
+  const d = await api('healthExport', { term_id: S.termId });
+  const st = S.consts || {};
+  let only = 'teacher', fg = '';
+  const classes = [...new Set(d.rows.map(r => r.grade + '/' + r.room))].sort((a, b) => {
+    const [ga, ra] = a.split('/'), [gb, rb] = b.split('/'); return (GRADE_LEVELS.indexOf(ga) - GRADE_LEVELS.indexOf(gb)) || (+ra - +rb); });
+  const statusOf = r => r.status || (r.weight && r.height && typeof bmiStatus === 'function' ? bmiStatus(r.gender, r.birth_date, +r.bmi, r.measured_date || todayISO()) : '');
+  el.innerHTML = `<div class="space-y-4 fade-in">
+    <div class="card p-4 flex flex-wrap items-end gap-3">
+      <div class="flex-1 min-w-[240px]"><div class="font-semibold">น้ำหนักและส่วนสูงนักเรียนทั้งโรงเรียน</div>
+        <div class="text-xs text-slate-500">ส่งออกเป็นไฟล์เพื่อนำไปอัปเดตในระบบ DMC · หัวคอลัมน์ไฟล์: ${esc(DMC_HEALTH_HEADERS.join(', '))}</div></div>
+      <div><label class="label">ระดับชั้น</label><select id="xG" class="input !w-auto">${opts([...new Set(classes.map(c => c.split('/')[0]))], '', 'ทุกชั้น')}</select></div>
+      <div><label class="label">ข้อมูลที่ส่งออก</label><select id="xOnly" class="input !w-auto">${opts([{ v: 'teacher', t: 'เฉพาะที่ครูชั่ง/วัดใหม่' }, { v: 'any', t: 'ทุกคนที่มีข้อมูล (รวมค่าเดิมจาก DMC)' }, { v: 'all', t: 'นักเรียนทุกคน (ช่องว่างถ้าไม่มีข้อมูล)' }], only)}</select></div>
+      <button class="btn-outline" id="xCsv">${icon('download', 'w-4 h-4')}CSV</button>
+      <button class="btn" id="xXls">${icon('download', 'w-4 h-4')}Excel</button></div>
+    <div id="xSum" class="grid grid-cols-2 sm:grid-cols-4 gap-3"></div>
+    <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>ห้อง</th><th>ครูประจำชั้น</th><th class="text-center">นักเรียน</th><th class="w-56">ครูชั่ง/วัดใหม่</th><th class="text-center">ยังเป็นค่าจาก DMC</th><th class="text-center">ไม่มีข้อมูล</th><th class="text-center">ผอม / สมส่วน / เกิน / อ้วน</th></tr></thead><tbody id="xBody"></tbody></table></div>
+    <p class="text-xs text-slate-500">หัวคอลัมน์ปรับได้ที่ค่าคงที่ DMC_HEALTH_HEADERS และฟังก์ชัน dmcHealthRow ในไฟล์ JS_Teacher — กรุณาเทียบกับเทมเพลตนำเข้าของ DMC ปีปัจจุบันก่อนอัปโหลด</p></div>`;
+  const pick = () => d.rows.filter(r => (!fg || r.grade === fg) && (only === 'all' || (only === 'any' ? r.source : r.source === 'TEACHER')))
+    .sort((a, b) => (GRADE_LEVELS.indexOf(a.grade) - GRADE_LEVELS.indexOf(b.grade)) || (+a.room - +b.room) || ((+a.number || 999) - (+b.number || 999)));
+  const draw = () => {
+    const cls = classes.filter(c => !fg || c.startsWith(fg + '/'));
+    let tot = 0, tch = 0, dmc = 0;
+    $('#xBody').innerHTML = cls.map(c => {
+      const rs = d.rows.filter(r => r.grade + '/' + r.room === c), t = rs.filter(r => r.source === 'TEACHER').length, m = rs.filter(r => r.source === 'DMC').length;
+      const sc = { 'ผอม': 0, 'สมส่วน': 0, 'น้ำหนักเกิน': 0, 'อ้วน': 0 }; rs.forEach(r => { const s = statusOf(r); if (sc[s] !== undefined) sc[s]++; });
+      tot += rs.length; tch += t; dmc += m;
+      return `<tr><td class="font-medium">${esc(c)}</td><td class="text-sm">${esc(d.homerooms[c] || '-')}</td><td class="text-center">${rs.length}</td>
+        <td>${progressBar(rs.length ? t / rs.length * 100 : 0, true)}</td><td class="text-center ${m ? 'text-amber-600' : 'text-slate-300'}">${m || '-'}</td>
+        <td class="text-center ${rs.length - t - m ? 'text-rose-600' : 'text-slate-300'}">${rs.length - t - m || '-'}</td>
+        <td class="text-center text-sm tabular-nums">${sc['ผอม']} / ${sc['สมส่วน']} / ${sc['น้ำหนักเกิน']} / ${sc['อ้วน']}</td></tr>`; }).join('') || `<tr><td colspan="7">${emptyState('ไม่มีข้อมูลนักเรียน')}</td></tr>`;
+    const card = (t, v, c = '') => `<div class="card p-4"><div class="text-xs text-slate-500">${t}</div><div class="text-2xl font-bold mt-1 ${c}">${v}</div></div>`;
+    $('#xSum').innerHTML = card('นักเรียน', tot) + card('ครูชั่ง/วัดใหม่แล้ว', `${tch} (${tot ? Math.round(tch / tot * 100) : 0}%)`, 'text-emerald-600') + card('ยังเป็นค่าจาก DMC', dmc, 'text-amber-600') + card('จะส่งออก', pick().length + ' คน', 'text-brand-700');
+  };
+  const aoa = () => [DMC_HEALTH_HEADERS, ...pick().map(r => dmcHealthRow(r, r.weight, r.height, r.measured_date))];
+  const fname = ext => `DMC_น้ำหนักส่วนสูง_${(term || {}).term_id || ''}${fg ? '_' + fg : ''}.${ext}`;
+  $('#xG').onchange = e => { fg = e.target.value; draw(); };
+  $('#xOnly').onchange = e => { only = e.target.value; draw(); };
+  $('#xXls').onclick = () => { if (!pick().length) return toast('ไม่มีข้อมูลที่จะส่งออก', 'warn'); exportXlsx(aoa(), fname('xlsx'), 'DMC', { textCols: [0, 1] }); };
+  $('#xCsv').onclick = () => { if (!pick().length) return toast('ไม่มีข้อมูลที่จะส่งออก', 'warn'); exportCsv(aoa(), fname('csv')); };
+  draw();
+};
+
+/* ---------------------------- ส่งออกคะแนนรายชั้นไป SchoolMIS ---------------------------- */
+VIEWS.a_mis = async (el) => {
+  const years = [...new Set(S.terms.map(t => t.year))].sort().reverse();
+  let year = (curTerm() || {}).year || years[0], D = null;
+  const fname = () => `schoolmis_${D.grade}_${D.year}.csv`;
+  const shell = async () => {
+    setTitle('ส่งออกผลการเรียนรายปี SchoolMIS · ปีการศึกษา ' + year);
+    const base = await api('gradeExport', { year });
+    const grades = base.grades.sort((a, b) => GRADE_LEVELS.indexOf(a) - GRADE_LEVELS.indexOf(b));
+    el.innerHTML = `<div class="space-y-4 fade-in">
+      <div class="card p-4 flex flex-wrap items-end gap-3">
+        <div><label class="label">ปีการศึกษา</label><select id="mY" class="input !w-auto">${opts(years, year)}</select></div>
+        <div><label class="label">ชั้นเรียน</label><select id="mG" class="input !w-auto" ${grades.length ? '' : 'disabled'}>${opts(grades, grades[0])}</select></div>
+        <div class="flex-1 text-xs text-slate-500 min-w-[200px]">ภาคเรียนในปีนี้: ${base.terms.map(t => `<span class="badge ${t.locked ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}">${t.term === 'ปี' ? 'ทั้งปี' : 'ภาค ' + esc(t.term)} ${t.locked ? '· ล็อกแล้ว' : '· ยังไม่ล็อก'}</span>`).join(' ')}</div>
+        <button class="btn-outline" id="mFill" ${grades.length ? '' : 'disabled'}>${icon('upload', 'w-4 h-4')}เติมลงไฟล์ต้นแบบ SchoolMIS</button>
+        <button class="btn" id="mDl" ${grades.length ? '' : 'disabled'}>${icon('download', 'w-4 h-4')}ดาวน์โหลด CSV (SchoolMIS)</button></div>
+      <div class="rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-600 px-4 py-3 space-y-1">
+        <div><b>เกรดรายปี:</b> ถ้าบันทึกแยกภาคเรียน ระบบนำ <b>คะแนนรวมของแต่ละภาคมาเฉลี่ย</b> แล้วตัดเกรดตามเกณฑ์ (ภาคที่ค้าง ร/มส → ผลรายปีเป็น ร/มส) · ถ้าบันทึกเป็นภาคเรียน "ทั้งปี" ใช้ผลการเรียนนั้นโดยตรง</div>
+        <div>วิชาที่ยังมีผลไม่ครบทุกภาคจะ<b>เว้นว่าง</b> (ไฮไลต์สีเหลือง) — วางเมาส์บนช่องเพื่อดูคะแนน/เกรดรายภาค</div>
+        <div><b>แนะนำ:</b> ดาวน์โหลดไฟล์ CSV ต้นแบบของชั้นนั้นจาก SchoolMIS แล้วกด "เติมลงไฟล์ต้นแบบ" ระบบจับคู่ด้วยรหัสนักเรียน + รหัสวิชา และคืนไฟล์โครงสร้างเดิมทุกคอลัมน์</div></div>
+      <div id="mWarn"></div>
+      <div class="card overflow-hidden"><div class="overflow-auto max-h-[62vh]"><table class="gb text-sm min-w-full" id="mTbl">${grades.length ? '' : `<tbody><tr><td>${emptyState('ยังไม่มีการมอบหมายงานสอนในปีการศึกษานี้')}</td></tr></tbody>`}</table></div></div></div>`;
+    $('#mY').onchange = e => { year = e.target.value; shell(); };
+    if (!grades.length) return;
+    $('#mG').onchange = load;
+    $('#mDl').onclick = download;
+    $('#mFill').onclick = fillTemplate;
+    await load();
+  };
+  const cell = (r, s) => (r.v[s.subject_id] || {}).grade || '';
+  const tip = (r, s) => { const x = r.v[s.subject_id] || {}, t = x.terms || {};
+    return Object.keys(t).sort().map(k => `${k === 'ปี' ? 'ทั้งปี' : 'ภาค ' + k}: ${t[k].total !== '' ? fmtN(t[k].total) + ' คะแนน' : '-'} / เกรด ${t[k].final_grade || '-'}`).join('\n')
+      + (x.total !== '' && x.total != null && !t['ปี'] ? `\nเฉลี่ยทั้งปี ${fmtN(x.total)} → ${x.grade}` : '') + (x.note ? `\n${x.note}` : ''); };
+  const load = async () => {
+    D = await run(() => api('gradeExport', { year, grade: $('#mG').value }));
+    let miss = 0, spec = 0;
+    D.rows.forEach(r => D.subjects.forEach(s => { const v = cell(r, s); if (v === '') miss++; else if (v === 'ร' || v === 'มส') spec++; }));
+    const unlocked = D.terms.filter(t => !t.locked);
+    $('#mWarn').innerHTML = [
+      unlocked.length ? `<div class="rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-sm px-4 py-2">${unlocked.map(t => t.term === 'ปี' ? 'ภาคเรียนทั้งปี' : 'ภาคเรียนที่ ' + t.term).join(', ')} ยังไม่ปิด/ล็อก — ผลอาจยังเปลี่ยนได้ แนะนำให้ล็อกก่อนส่งออก</div>` : '',
+      miss ? `<div class="rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-sm px-4 py-2">ยังไม่มีเกรดรายปี ${miss} ช่อง (เว้นว่างในไฟล์)</div>` : '',
+      spec ? `<div class="rounded-xl bg-sky-50 border border-sky-200 text-sky-800 text-sm px-4 py-2">มีผล ร/มส ${spec} ช่อง — ส่งออกตามจริง</div>` : ''].join('');
+    $('#mTbl').innerHTML = `<thead><tr><th class="stick1">#</th><th>รหัสนักเรียน</th><th class="stick2 text-left" style="left:44px">ชื่อ-สกุล</th>${D.subjects.map(s => `<th class="font-normal" title="${esc(s.name)}"><div class="font-semibold">${esc(s.code)}</div><div class="text-[10px] text-slate-400 max-w-[110px] truncate">${esc(s.name)}</div><div class="text-[10px] text-slate-400">${s.terms.map(t => t === 'ปี' ? 'ทั้งปี' : 'ภ.' + t).join('+')}</div></th>`).join('')}</tr></thead>
+      <tbody>${D.rows.map((r, i) => `<tr><td class="stick1 text-center">${i + 1}</td><td>${esc(r.student_code)}</td><td class="stick2">${esc(fullName(r))}<span class="text-xs text-slate-400 ml-1">${esc(r.grade)}/${esc(r.room)}</span></td>
+        ${D.subjects.map(s => { const v = cell(r, s); return `<td class="text-center cursor-help ${v === '' ? 'bg-amber-50' : (v === 'ร' || v === 'มส') ? 'text-amber-700 font-semibold' : ''}" title="${esc(tip(r, s))}">${v === '' ? '' : gradeBadge(v)}</td>`; }).join('')}</tr>`).join('')
+      || `<tr><td colspan="3">${emptyState('ไม่มีนักเรียน')}</td></tr>`}</tbody>`;
+  };
+  const download = () => {
+    if (!D || !D.rows.length) return toast('ไม่มีข้อมูล', 'warn');
+    exportCsv([['#', 'รหัสนักเรียน', 'ชื่อ-สกุล', ...D.subjects.map(s => `${s.code} ${s.name}`)],
+      ...D.rows.map((r, i) => [i + 1, r.student_code, fullName(r), ...D.subjects.map(s => cell(r, s))])], fname(), { quoteSpaces: true, eol: '\n' });
+  };
+  const fillTemplate = () => {
+    const m = modal({ title: `เติมเกรดรายปีลงไฟล์ต้นแบบ SchoolMIS · ${esc(D.grade)} ปี ${esc(D.year)}`, size: 'max-w-2xl', body: `
+      <p class="text-sm text-slate-600 mb-3">เลือกไฟล์ CSV ที่ดาวน์โหลดจาก SchoolMIS ของชั้น <b>${esc(D.grade)}</b> ปีการศึกษา <b>${esc(D.year)}</b></p>
+      <input type="file" id="tfFile" accept=".csv" class="block w-full text-sm file:mr-3 file:rounded-xl file:border-0 file:bg-brand-600 file:px-4 file:py-2 file:text-white">
+      <div id="tfRes" class="mt-3"></div>`, footer: `<button class="btn-outline" data-close>ปิด</button><button class="btn" id="tfGo" disabled>${icon('download', 'w-4 h-4')}ดาวน์โหลดไฟล์ที่เติมแล้ว</button>` });
+    let out = null, outName = '';
+    $('#tfFile').onchange = async e => {
+      const f = e.target.files[0]; if (!f) return;
+      try {
+        const { headers, rows, rawHeaders } = await run(() => readSheetFile(f, ['รหัสนักเรียน']));
+        const codeCol = headers.find(h => /^รหัสนักเรียน/.test(h));
+        if (!codeCol) return toast('ไม่พบคอลัมน์ "รหัสนักเรียน" ในไฟล์', 'err');
+        const subjCols = headers.map(h => { const mm = String(h).match(/^([ก-ฮ]\d{5})/); return mm ? { h, code: mm[1] } : null; }).filter(Boolean);
+        const byCode = {}; D.subjects.forEach(s => byCode[s.code] = s);
+        const byStu = {}; D.rows.forEach(r => byStu[String(r.student_code).trim()] = r);
+        let filled = 0, kept = 0, stuHit = 0; const stuMiss = [], subMiss = subjCols.filter(c => !byCode[c.code]).map(c => c.code);
+        const body = rows.map(r => {
+          const st = byStu[String(r[codeCol]).trim()];
+          if (st) stuHit++; else stuMiss.push(String(r[codeCol]));
+          return headers.map(h => {
+            const sc = subjCols.find(c => c.h === h);
+            if (sc && st && byCode[sc.code]) { const v = cell(st, byCode[sc.code]); if (v !== '') { filled++; return v; } kept++; }
+            return r[h] == null ? '' : r[h];
+          });
+        });
+        const extra = D.subjects.filter(s => !subjCols.some(c => c.code === s.code)).map(s => s.code);
+        out = [rawHeaders, ...body];
+        outName = f.name.replace(/\.csv$/i, '') + '_กรอกแล้ว.csv';
+        $('#tfRes').innerHTML = `<div class="rounded-xl ${stuMiss.length || subMiss.length || kept ? 'bg-amber-50 border-amber-200' : 'bg-emerald-50 border-emerald-200'} border p-3 text-sm space-y-1">
+          <div>จับคู่นักเรียนได้ <b>${stuHit}/${rows.length}</b> คน · รายวิชาในไฟล์ ${subjCols.length} วิชา · เติมเกรด <b>${filled}</b> ช่อง${kept ? ` · <b>ยังไม่มีเกรดรายปี ${kept} ช่อง (คงค่าเดิมของไฟล์)</b>` : ''}</div>
+          ${stuMiss.length ? `<div class="text-amber-800">ไม่พบในระบบ (คงค่าเดิม): รหัส ${stuMiss.map(esc).join(', ')}</div>` : ''}
+          ${subMiss.length ? `<div class="text-amber-800">รายวิชาในไฟล์ที่ไม่มีการสอนในระบบ: ${subMiss.map(esc).join(', ')}</div>` : ''}
+          ${extra.length ? `<div class="text-slate-500">รายวิชาในระบบที่ไม่มีในไฟล์: ${extra.map(esc).join(', ')}</div>` : ''}</div>`;
+        $('#tfGo').disabled = false;
+      } catch (err) { toast('อ่านไฟล์ไม่สำเร็จ: ' + (err.message || err), 'err'); }
+    };
+    $('#tfGo').onclick = () => { exportCsv(out, outName, { quoteSpaces: true, eol: '\n' }); toast('ดาวน์โหลดไฟล์แล้ว'); };
+  };
+  await shell();
+};
+
+/* ---------------------------- มอบหมายงานสอน + ครูประจำชั้น ---------------------------- */
+VIEWS.a_assign = async (el) => {
+  const term = curTerm();
+  setTitle('มอบหมายงานสอน · ' + termLabel(term));
+  let w = await api('myWork', { term_id: S.termId, all: true }), fg = '', ft = '';
+  const teacherOpts = sel => opts(S.teachers.map(t => ({ v: t.user_id, t: t.name })), sel, '— เลือกครู —');
+  el.innerHTML = `<div class="space-y-5 fade-in">
+    <div class="card overflow-hidden">
+      <div class="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center gap-2"><div class="font-semibold flex-1">ครูผู้สอนรายวิชา</div>
+        <select id="aG" class="input !w-auto !py-1.5">${opts(GRADE_LEVELS, '', 'ทุกชั้น')}</select><select id="aT" class="input !w-auto !py-1.5">${teacherOpts('')}</select>
+        <button class="btn btn-sm" id="aAdd">${icon('plus', 'w-4 h-4')}มอบหมาย</button></div>
+      <div class="overflow-x-auto"><table class="tbl"><thead><tr><th>ชั้น/ห้อง</th><th>รายวิชา</th><th>ครูผู้สอน</th><th class="w-40">ความคืบหน้า</th><th></th></tr></thead><tbody id="aBody"></tbody></table></div></div>
+    <div class="card overflow-hidden">
+      <div class="px-4 py-3 border-b border-slate-100 flex items-center gap-2"><div class="font-semibold flex-1">ครูประจำชั้น</div><button class="btn btn-sm" id="hAdd">${icon('plus', 'w-4 h-4')}กำหนดครูประจำชั้น</button></div>
+      <div class="overflow-x-auto"><table class="tbl"><thead><tr><th>ชั้น/ห้อง</th><th>ครูประจำชั้น</th><th>ครูประจำชั้นร่วม</th><th></th></tr></thead><tbody id="hBody"></tbody></table></div></div></div>`;
+  const draw = () => {
+    $('#aBody').innerHTML = w.assignments.filter(a => (!fg || a.grade === fg) && (!ft || a.teacher_id === ft)).map(a => `<tr>
+      <td class="font-medium">${esc(a.grade)}/${esc(a.room)}</td><td>${esc(a.subject.code)} ${esc(a.subject.name)}</td><td class="text-sm">${esc(a.teacher_name)}</td>
+      <td>${progressBar(a.progress.score_pct, true)}</td>
+      <td class="text-right whitespace-nowrap"><button class="btn-ghost !text-xs" data-open="${a.assign_id}">สมุดคะแนน</button><button class="btn-ghost !p-1.5" data-ae="${a.assign_id}">${icon('edit', 'w-4 h-4')}</button><button class="btn-ghost !p-1.5 !text-rose-600" data-ad="${a.assign_id}">${icon('trash', 'w-4 h-4')}</button></td></tr>`).join('')
+      || `<tr><td colspan="5">${emptyState('ยังไม่มีการมอบหมายงานสอน', 'กด "มอบหมาย" หรือคัดลอกจากภาคเรียนก่อนในเมนูภาคเรียน')}</td></tr>`;
+    $('#hBody').innerHTML = w.homerooms.map(h => `<tr><td class="font-medium">${esc(h.grade)}/${esc(h.room)}</td><td>${esc(h.teacher_name)}</td><td>${esc(h.teacher2_name || '-')}</td>
+      <td class="text-right whitespace-nowrap"><button class="btn-ghost !p-1.5" data-he="${h.hr_id}">${icon('edit', 'w-4 h-4')}</button><button class="btn-ghost !p-1.5 !text-rose-600" data-hd="${h.hr_id}">${icon('trash', 'w-4 h-4')}</button></td></tr>`).join('')
+      || `<tr><td colspan="4">${emptyState('ยังไม่กำหนดครูประจำชั้น')}</td></tr>`;
+  };
+  const reload = async () => { w = await api('myWork', { term_id: S.termId, all: true }); draw(); };
+  $('#aG').onchange = e => { fg = e.target.value; draw(); };
+  $('#aT').onchange = e => { ft = e.target.value; draw(); };
+  on(el, 'click', '[data-open]', (e, b) => go('t_grade', { id: b.dataset.open }));
+  const assignModal = (a) => {
+    const grade = a ? a.grade : (fg || 'ป.1');
+    const subOpts = g => opts(S.subjects.filter(s => s.grade === g && s.active !== 'FALSE').map(s => ({ v: s.subject_id, t: `${s.code} ${s.name}` })), a ? a.subject_id : '', '— เลือกรายวิชา —');
+    const m = modal({ title: a ? 'เปลี่ยนครูผู้สอน' : 'มอบหมายงานสอน', size: 'max-w-lg', body: `<form id="af" class="space-y-3">
+      <div class="grid grid-cols-2 gap-3"><div><label class="label">ชั้น</label><select class="input" name="grade" ${a ? 'disabled' : ''}>${opts(GRADE_LEVELS, grade)}</select></div>
+        <div><label class="label">ห้อง (เช่น 1,2,3 หรือ 1-5)</label><input class="input" name="rooms" value="${a ? esc(a.room) : '1'}" ${a ? 'disabled' : ''}></div></div>
+      <div><label class="label">รายวิชา</label><select class="input" name="subject_id" ${a ? 'disabled' : ''}>${subOpts(grade)}</select></div>
+      <div><label class="label">ครูผู้สอน</label><select class="input" name="teacher_id">${teacherOpts(a ? a.teacher_id : '')}</select></div></form>`,
+      footer: `<button class="btn-outline" data-close>ยกเลิก</button><button class="btn" id="afSave">บันทึก</button>` });
+    const f = $('#af');
+    f.grade.onchange = () => f.subject_id.innerHTML = subOpts(f.grade.value);
+    $('#afSave').onclick = async () => {
+      const rooms = [];
+      String(f.rooms.value).split(',').forEach(x => { const r = x.trim().match(/^(\d+)\s*-\s*(\d+)$/); if (r) { for (let i = +r[1]; i <= +r[2]; i++) rooms.push(String(i)); } else if (x.trim()) rooms.push(x.trim()); });
+      await run(() => api('saveAssignments', a ? { assign_id: a.assign_id, term_id: S.termId, subject_id: a.subject_id, teacher_id: f.teacher_id.value }
+        : { term_id: S.termId, grade: f.grade.value, rooms, subject_id: f.subject_id.value, teacher_id: f.teacher_id.value }));
+      m.close(); toast('บันทึกการมอบหมายแล้ว'); reload();
+    };
+  };
+  const hrModal = (h) => {
+    const m = modal({ title: 'ครูประจำชั้น', size: 'max-w-lg', body: `<form id="hf" class="space-y-3">
+      <div class="grid grid-cols-2 gap-3"><div><label class="label">ชั้น</label><select class="input" name="grade">${opts(GRADE_LEVELS, h ? h.grade : (fg || 'ป.1'))}</select></div>
+        <div><label class="label">ห้อง</label><input class="input" name="room" value="${esc(h ? h.room : '1')}"></div></div>
+      <div><label class="label">ครูประจำชั้น</label><select class="input" name="teacher_id">${teacherOpts(h ? h.teacher_id : '')}</select></div>
+      <div><label class="label">ครูประจำชั้นร่วม (ถ้ามี)</label><select class="input" name="teacher2_id">${teacherOpts(h ? h.teacher2_id : '')}</select></div></form>`,
+      footer: `<button class="btn-outline" data-close>ยกเลิก</button><button class="btn" id="hfSave">บันทึก</button>` });
+    $('#hfSave').onclick = async () => {
+      const p = Object.fromEntries(new FormData($('#hf')).entries()); p.term_id = S.termId; if (h) p.hr_id = h.hr_id;
+      await run(() => api('saveHomeroom', p)); m.close(); toast('บันทึกแล้ว'); reload();
+    };
+  };
+  $('#aAdd').onclick = () => assignModal(null);
+  $('#hAdd').onclick = () => hrModal(null);
+  on(el, 'click', '[data-ae]', (e, b) => assignModal(w.assignments.find(a => a.assign_id === b.dataset.ae)));
+  on(el, 'click', '[data-he]', (e, b) => hrModal(w.homerooms.find(h => h.hr_id === b.dataset.he)));
+  on(el, 'click', '[data-hd]', async (e, b) => {
+    if (!(await confirmBox('ยกเลิกครูประจำชั้นห้องนี้? (ข้อมูลเช็กชื่อรายวันของห้องจะถูกลบด้วย)', { danger: true, ok: 'ลบ' }))) return;
+    await run(() => api('deleteHomeroom', { hr_id: b.dataset.hd })); reload();
+  });
+  on(el, 'click', '[data-ad]', async (e, b) => {
+    const a = w.assignments.find(x => x.assign_id === b.dataset.ad);
+    if (!(await confirmBox(`ยกเลิกการมอบหมาย ${a.subject.code} ห้อง ${a.grade}/${a.room}?`, { danger: true, ok: 'ลบ' }))) return;
+    try { await run(() => api('deleteAssignment', { assign_id: a.assign_id })); }
+    catch (err) {
+      if (err.message !== 'HAS_DATA') return;
+      if (!(await confirmBox('รายวิชานี้มีคะแนนบันทึกแล้ว การลบจะลบคะแนน ช่องคะแนน และเวลาเรียนทั้งหมดของห้องนี้ถาวร\nยืนยันการลบ?', { danger: true, ok: 'ลบทั้งหมด' }))) return;
+      await run(() => api('deleteAssignment', { assign_id: a.assign_id, force: true }));
+    }
+    reload();
+  });
+  draw();
+};
+
+/* ---------------------------- ตั้งค่า & Template Customizer ปพ.5 / ปพ.6 ---------------------------- */
+VIEWS.a_template = async (el) => {
+  setTitle('ตั้งค่าโรงเรียนและเทมเพลตเอกสาร');
+  const cfg = await api('getSettings');
+  const st = Object.assign({}, cfg);
+  st.tpl_pp5 = Object.assign({}, S.settings.tpl_pp5, (() => { try { return JSON.parse(cfg.tpl_pp5 || '{}'); } catch (e) { return {}; } })());
+  st.tpl_pp6 = Object.assign({}, S.settings.tpl_pp6, (() => { try { return JSON.parse(cfg.tpl_pp6 || '{}'); } catch (e) { return {}; } })());
+  let preview = 'pp5';
+  const inp = (k, label, ph = '') => `<div><label class="label">${label}</label><input class="input" data-k="${k}" value="${esc(st[k] || '')}" placeholder="${esc(ph)}"></div>`;
+  const tog = (tpl, k, label) => `<label class="flex items-center gap-2 text-sm py-0.5"><input type="checkbox" data-t="${tpl}" data-tk="${k}" ${st[tpl][k] !== false ? 'checked' : ''}> ${label}</label>`;
+  const flag = (k, label, def) => `<label class="flex items-start gap-2 text-sm"><input type="checkbox" data-f="${k}" class="mt-1" ${(st[k] || def) === 'TRUE' ? 'checked' : ''}> <span>${label}</span></label>`;
+  el.innerHTML = `<div class="grid xl:grid-cols-5 gap-4 fade-in">
+    <div class="xl:col-span-2 space-y-4">
+      <div class="card p-4 space-y-3"><div class="font-semibold">ข้อมูลโรงเรียน / หัวกระดาษ</div>
+        <div class="flex items-center gap-3"><div id="logoPrev">${logoImg(st.logo_url, 'h-16 w-16 border border-slate-200')}</div>
+          <div class="space-x-1"><label class="btn-outline btn-sm cursor-pointer">${icon('upload', 'w-4 h-4')}อัปโหลดโลโก้<input type="file" id="logoFile" accept=".png,.jpg,.jpeg,.gif,.webp,.svg" class="hidden"></label><button class="btn-ghost btn-sm !text-rose-600" id="logoDel">ลบ</button></div></div>
+        ${inp('school_name', 'ชื่อโรงเรียน')}${inp('school_name_en', 'ชื่อโรงเรียน (ภาษาอังกฤษ)')}${inp('area_office', 'สังกัด / สำนักงานเขตพื้นที่')}${inp('header_line', 'ข้อความหัวกระดาษเพิ่มเติม', 'เช่น อำเภอ... จังหวัด...')}${inp('address', 'ที่อยู่')}</div>
+      <div class="card p-4 space-y-3"><div class="font-semibold">ผู้ลงนามท้ายเอกสาร</div>
+        <div class="grid grid-cols-2 gap-3">${inp('director_name', 'ชื่อผู้อำนวยการ')}${inp('director_title', 'ตำแหน่ง')}${inp('academic_name', 'ชื่อรองฯ/หัวหน้าวิชาการ')}${inp('academic_title', 'ตำแหน่ง')}
+        ${inp('measure_name', 'ชื่อหัวหน้างานวัดผล')}${inp('measure_title', 'ตำแหน่ง')}${inp('registrar_name', 'ชื่อนายทะเบียน')}${inp('registrar_title', 'ตำแหน่ง')}</div></div>
+      <div class="card p-4 space-y-2"><div class="font-semibold">เทมเพลต ปพ.5 (ครูผู้สอน)</div>
+        <div class="grid grid-cols-2 gap-3 mb-2"><div><label class="label">ชื่อเอกสาร</label><input class="input" data-tt="tpl_pp5" data-tk="title" value="${esc(st.tpl_pp5.title)}"></div><div><label class="label">รหัสมุมขวา</label><input class="input" data-tt="tpl_pp5" data-tk="code" value="${esc(st.tpl_pp5.code)}"></div></div>
+        <div class="grid sm:grid-cols-2">${tog('tpl_pp5', 'show_cover', 'หน้าปก/สรุปผล/อนุมัติ')}${tog('tpl_pp5', 'show_attendance', 'หน้าสรุปเวลาเรียน')}${tog('tpl_pp5', 'show_scores', 'หน้าคะแนนเก็บ/สอบ')}${tog('tpl_pp5', 'show_eval', 'หน้าคุณลักษณะ/อ่านคิดฯ')}
+        ${tog('tpl_pp5', 'col_student_code', 'คอลัมน์เลขประจำตัว')}${tog('tpl_pp5', 'col_indicator', 'แสดงรหัสตัวชี้วัด')}${tog('tpl_pp5', 'col_split', 'คอลัมน์เก็บ/สอบแยก')}${tog('tpl_pp5', 'col_remedial', 'คอลัมน์ผลแก้ไข')}${tog('tpl_pp5', 'col_att_pct', 'คอลัมน์ % เวลาเรียน')}</div>
+        <div class="text-xs text-slate-500 pt-1">ผู้ลงนาม</div><div class="grid sm:grid-cols-2">${tog('tpl_pp5', 'sign_teacher', 'ครูผู้สอน')}${tog('tpl_pp5', 'sign_measure', 'หัวหน้างานวัดผล')}${tog('tpl_pp5', 'sign_academic', 'รองฯ วิชาการ')}${tog('tpl_pp5', 'sign_director', 'ผู้อำนวยการ (อนุมัติ)')}</div>
+        <div><label class="label">หมายเหตุท้ายหน้าปก</label><input class="input" data-tt="tpl_pp5" data-tk="footer_note" value="${esc(st.tpl_pp5.footer_note || '')}"></div></div>
+      <div class="card p-4 space-y-2"><div class="font-semibold">เทมเพลต ปพ.6 (ครูประจำชั้น)</div>
+        <div class="grid grid-cols-2 gap-3 mb-2"><div><label class="label">ชื่อเอกสาร</label><input class="input" data-tt="tpl_pp6" data-tk="title" value="${esc(st.tpl_pp6.title)}"></div><div><label class="label">รหัสมุมขวา</label><input class="input" data-tt="tpl_pp6" data-tk="code" value="${esc(st.tpl_pp6.code)}"></div></div>
+        <div class="grid sm:grid-cols-2">${tog('tpl_pp6', 'col_type', 'คอลัมน์ประเภทวิชา')}${tog('tpl_pp6', 'col_credit', 'คอลัมน์หน่วยกิต')}${tog('tpl_pp6', 'col_hours', 'คอลัมน์เวลาเรียน')}${tog('tpl_pp6', 'col_split', 'คอลัมน์คะแนนเก็บ/สอบ')}
+        ${tog('tpl_pp6', 'col_total', 'คอลัมน์คะแนนรวม')}${tog('tpl_pp6', 'col_char', 'คอลัมน์คุณลักษณะรายวิชา')}${tog('tpl_pp6', 'col_rtw', 'คอลัมน์อ่านคิดฯ รายวิชา')}${tog('tpl_pp6', 'show_eval', 'สรุปการประเมิน')}
+        ${tog('tpl_pp6', 'show_activities', 'กิจกรรมพัฒนาผู้เรียน')}${tog('tpl_pp6', 'show_attendance', 'เวลามาเรียน')}${tog('tpl_pp6', 'show_health', 'น้ำหนัก/ส่วนสูง')}${tog('tpl_pp6', 'show_comment', 'ความคิดเห็นครู')}
+        ${tog('tpl_pp6', 'sign_homeroom', 'ลงนามครูประจำชั้น')}${tog('tpl_pp6', 'sign_director', 'ลงนามผู้อำนวยการ')}${tog('tpl_pp6', 'sign_parent', 'ลงนามผู้ปกครอง')}</div></div>
+      <div class="card p-4 space-y-3"><div class="font-semibold">ตั้งค่าระบบวัดผล</div>
+        <div class="grid grid-cols-2 gap-3">${inp('pass_attendance', 'เกณฑ์เวลาเรียนขั้นต่ำ (%)')}${inp('default_password', 'รหัสผ่านเริ่มต้นครูใหม่', 'ว่าง = ใช้ชื่อผู้ใช้')}</div>
+        ${flag('allow_remedial_when_locked', 'อนุญาตให้ครูบันทึกผลแก้ไข 0/ร/มส หลังล็อกภาคเรียน', 'TRUE')}
+        ${flag('gpa_special_as_zero', 'นับ ร / มส เป็น 0 ในการคำนวณ GPA', 'TRUE')}
+        ${flag('portal_show_grade', 'แสดงผลการเรียน (เกรดชั่วคราว) ในหน้านักเรียนก่อนปิดภาคเรียน', 'TRUE')}
+        ${flag('portal_require_birthdate', 'หน้านักเรียน/ผู้ปกครอง: ต้องยืนยันวันเกิดเพิ่มจากเลขประจำตัวประชาชน (แนะนำ เพื่อความเป็นส่วนตัวตาม PDPA)', 'FALSE')}</div>
+      <div class="sticky bottom-3"><button class="btn w-full !py-3 shadow-lg" id="setSave">${icon('check', 'w-4 h-4')}บันทึกการตั้งค่าทั้งหมด</button></div>
+    </div>
+    <div class="xl:col-span-3"><div class="card p-4 xl:sticky xl:top-20">
+      <div class="flex flex-wrap items-center gap-2 mb-3"><div class="font-semibold flex-1">ตัวอย่างเอกสาร (ข้อมูลจำลอง)</div>
+        <div class="flex rounded-xl bg-slate-100 p-1"><button class="tab !py-1 !border-0 rounded-lg" data-pv="pp5">ปพ.5</button><button class="tab !py-1 !border-0 rounded-lg" data-pv="pp6">ปพ.6</button></div>
+        <button class="btn-outline btn-sm" id="pvFull">${icon('print', 'w-4 h-4')}ดูเต็มจอ</button></div>
+      <div class="bg-slate-200 rounded-xl overflow-auto max-h-[75vh] p-3"><div id="pvBox" style="transform-origin:top left"></div></div></div></div></div>`;
+  const collect = () => {
+    $$('[data-k]', el).forEach(i => st[i.dataset.k] = i.value.trim());
+    $$('[data-t]', el).forEach(i => st[i.dataset.t][i.dataset.tk] = i.checked);
+    $$('[data-tt]', el).forEach(i => st[i.dataset.tt][i.dataset.tk] = i.value);
+    $$('[data-f]', el).forEach(i => st[i.dataset.f] = i.checked ? 'TRUE' : 'FALSE');
+    return st;
+  };
+  const drawPv = () => {
+    collect();
+    $$('[data-pv]', el).forEach(b => b.classList.toggle('!bg-white', b.dataset.pv === preview));
+    const html = preview === 'pp5' ? Print.pp5(Print.sample5(), st) : Print.pp6(Print.sample6(), null, st);
+    const box = $('#pvBox'); box.innerHTML = html;
+    const w = box.parentElement.clientWidth - 24, sc = Math.min(1, w / (210 * 3.78 + 10));
+    box.style.transform = `scale(${sc})`; box.style.width = `${100 / sc}%`;
+  };
+  el.addEventListener('input', debounce(drawPv, 300));
+  el.addEventListener('change', debounce(drawPv, 100));
+  on(el, 'click', '[data-pv]', (e, b) => { preview = b.dataset.pv; drawPv(); });
+  $('#pvFull').onclick = () => { collect(); Print.open(preview === 'pp5' ? Print.pp5(Print.sample5(), st) : Print.pp6(Print.sample6(), null, st), { title: 'ตัวอย่างเทมเพลต (ข้อมูลจำลอง)' }); };
+  $('#logoFile').onchange = e => {
+    const f = e.target.files[0]; if (!f) return;
+    const img = new Image(), rd = new FileReader();
+    rd.onload = () => { img.src = rd.result; };
+    img.onload = () => {
+      const tryEnc = (size, type, q) => { const c = document.createElement('canvas'); const r = Math.min(1, size / Math.max(img.width, img.height));
+        c.width = Math.round(img.width * r); c.height = Math.round(img.height * r); const x = c.getContext('2d');
+        if (type === 'image/jpeg') { x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); }
+        x.drawImage(img, 0, 0, c.width, c.height); return c.toDataURL(type, q); };
+      let url = tryEnc(240, 'image/png');
+      if (url.length > 48000) url = tryEnc(200, 'image/webp', 0.9);
+      if (url.length > 48000) url = tryEnc(180, 'image/jpeg', 0.85);
+      if (url.length > 48000) return toast('รูปโลโก้ใหญ่เกินไป กรุณาใช้รูปที่เรียบง่ายกว่านี้', 'err');
+      st.logo_url = url; $('#logoPrev').innerHTML = logoImg(url, 'h-16 w-16 border border-slate-200'); drawPv();
+    };
+    rd.readAsDataURL(f);
+  };
+  $('#logoDel').onclick = () => { st.logo_url = ''; $('#logoPrev').innerHTML = logoImg('', 'h-16 w-16'); drawPv(); };
+  $('#setSave').onclick = async () => {
+    collect();
+    const p = {}; ['school_name', 'school_name_en', 'area_office', 'address', 'logo_url', 'header_line', 'director_name', 'director_title', 'academic_name', 'academic_title',
+      'measure_name', 'measure_title', 'registrar_name', 'registrar_title', 'pass_attendance', 'portal_require_birthdate', 'portal_show_grade',
+      'allow_remedial_when_locked', 'gpa_special_as_zero', 'default_password'].forEach(k => p[k] = st[k] == null ? '' : st[k]);
+    p.tpl_pp5 = st.tpl_pp5; p.tpl_pp6 = st.tpl_pp6;
+    S.settings = await run(() => api('saveSettings', p));
+    toast('บันทึกการตั้งค่าเรียบร้อย');
+  };
+  drawPv();
+};
+
+/* ---------------------------- ประวัติการแก้ไข (Audit Log) ---------------------------- */
+VIEWS.a_audit = async (el) => {
+  setTitle('ประวัติการแก้ไขข้อมูล (Audit Log)');
+  el.innerHTML = `<div class="space-y-4 fade-in">
+    <div class="card p-3 flex flex-wrap gap-2"><div class="relative flex-1 min-w-[200px]"><span class="absolute left-3 top-2.5 text-slate-400">${icon('search', 'w-4 h-4')}</span><input id="lQ" class="input !pl-9" placeholder="ค้นหา ผู้ใช้ / รหัสวิชา / เลขประจำตัว / รายละเอียด"></div>
+      <select id="lA" class="input !w-auto">${opts(['SAVE_SCORES', 'REMEDIAL', 'SAVE_SCORE_ITEMS', 'SAVE_EVALUATION', 'SAVE_COMMENTS', 'SAVE_HEALTH', 'IMPORT_SUBJECTS', 'SAVE_ATTENDANCE', 'DELETE_ATTENDANCE', 'TERM_STATE', 'IMPORT_STUDENTS', 'STUDENT_STATUS', 'EDIT_STUDENT', 'EDIT_USER', 'RESET_PASSWORD', 'LOGIN'], '', 'ทุกประเภท')}</select>
+      <button class="btn" id="lGo">ค้นหา</button></div>
+    <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>เวลา</th><th>ผู้ดำเนินการ</th><th>รายการ</th><th>อ้างอิง</th><th>รายละเอียด</th></tr></thead><tbody id="lBody"></tbody></table></div></div>`;
+  const fmt = d => { try { const o = JSON.parse(d); if (Array.isArray(o) && o[0] && o[0].diff) return o.slice(0, 6).map(x => `<div><b>${esc(x.name)}</b>: ${Object.entries(x.diff).map(([k, v]) => `${esc(k)} ${esc(v[0])}→${esc(v[1])}`).join(', ')}</div>`).join('') + (o.length > 6 ? `<div class="text-slate-400">และอีก ${o.length - 6} คน</div>` : ''); return `<code class="text-xs break-all">${esc(JSON.stringify(o)).slice(0, 400)}</code>`; } catch (e) { return esc(d); } };
+  const load = async () => {
+    const rows = await run(() => api('listAudit', { q: $('#lQ').value, action: $('#lA').value, limit: 500 }));
+    $('#lBody').innerHTML = rows.map(r => `<tr><td class="text-xs whitespace-nowrap tabular-nums">${esc(r.ts)}</td><td class="text-sm whitespace-nowrap">${esc(r.user_name)}</td>
+      <td><span class="badge bg-slate-100 text-slate-700">${esc(r.action)}</span></td><td class="text-xs">${esc(r.entity)}<div class="text-slate-400">${esc(r.entity_id)}</div></td>
+      <td class="text-xs max-w-xl">${fmt(r.detail)}</td></tr>`).join('') || `<tr><td colspan="5">${emptyState('ไม่พบประวัติ')}</td></tr>`;
+  };
+  $('#lGo').onclick = load; $('#lQ').onkeydown = e => { if (e.key === 'Enter') load(); };
+  await load();
+};
+
+MODS.Admin = true;   /* บรรทัดนี้ต้องอยู่ท้ายไฟล์เสมอ — ใช้ตรวจว่าวางโค้ดไฟล์นี้ครบ */
+</script>

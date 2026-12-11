@@ -1,0 +1,529 @@
+<script>
+'use strict';
+/* ตัวตรวจการโหลดโมดูล — ถ้าไฟล์ใดโหลดไม่สำเร็จ (วางโค้ดไม่ครบ/ชื่อไฟล์ผิด) ระบบจะแจ้งชื่อไฟล์บนหน้าจอ */
+const MODS = { Core: true };
+const LOAD_ERRORS = [];
+window.addEventListener('error', e => { LOAD_ERRORS.push(`${e.message} (บรรทัด ${e.lineno || '?'})`); });
+const MOD_FOR_VIEW = v => v.startsWith('a_') ? 'Admin' : v.startsWith('t_') ? 'Teacher' : 'Core';
+function missingMods() { return ['Print', 'Admin', 'Teacher', 'Portal'].filter(m => !MODS[m]); }
+function moduleErrorHtml(mods) {
+  return `<div class="card p-6 space-y-3 border-rose-200">
+    <div class="flex items-center gap-2 text-rose-600 font-semibold">${icon('alert')} ไฟล์ ${mods.map(m => 'JS_' + m).join(', ')} ไม่ถูกโหลด</div>
+    <ol class="list-decimal pl-5 text-sm text-slate-600 space-y-1">
+      <li>ตรวจว่าใน Apps Script มีไฟล์ HTML ชื่อ <b>${mods.map(m => 'JS_' + m).join(', ')}</b> ตรงตัวพิมพ์ใหญ่-เล็ก</li>
+      <li>เปิดไฟล์นั้นแล้วตรวจว่าวางโค้ดครบ: บรรทัดแรกต้องเป็น <code>&lt;script&gt;</code> และบรรทัดสุดท้ายต้องเป็น <code>&lt;/script&gt;</code> (ไฟล์ยาว มักวางขาดท้าย)</li>
+      <li>ตรวจว่า Index มีบรรทัด <code>&lt;?!= include('JS_${mods[0]}'); ?&gt;</code></li>
+      <li>บันทึก แล้ว <b>จัดการการทำให้ใช้งานได้ &gt; แก้ไข &gt; เวอร์ชันใหม่</b> (ถ้าไม่ deploy ใหม่ URL เดิมจะยังใช้โค้ดเก่า)</li></ol>
+    ${LOAD_ERRORS.length ? `<div class="text-xs bg-slate-50 rounded-xl p-3 font-mono text-rose-700">${LOAD_ERRORS.map(esc).join('<br>')}</div>` : ''}</div>`;
+}
+/* =====================================================================
+ * JS_Core — State, API, UI helpers, Login, App shell, Grade engine, Excel I/O
+ * ===================================================================== */
+const S = { token: null, user: null, settings: {}, terms: [], subjects: [], teachers: [], consts: {},
+            termId: '', view: '', params: {}, guard: null, pub: null, students: null };
+const VIEWS = {};
+const GRADE_SCALE = [[80, '4'], [75, '3.5'], [70, '3'], [65, '2.5'], [60, '2'], [55, '1.5'], [50, '1'], [0, '0']];
+const GRADE_LIST = ['4', '3.5', '3', '2.5', '2', '1.5', '1', '0', 'ร', 'มส'];
+const CHAR_NAMES = ['รักชาติ ศาสน์ กษัตริย์', 'ซื่อสัตย์สุจริต', 'มีวินัย', 'ใฝ่เรียนรู้', 'อยู่อย่างพอเพียง', 'มุ่งมั่นในการทำงาน', 'รักความเป็นไทย', 'มีจิตสาธารณะ'];
+const LEVEL_TEXT = { '3': 'ดีเยี่ยม', '2': 'ดี', '1': 'ผ่าน', '0': 'ไม่ผ่าน' };
+const ATT = { 'ม': { t: 'มา', c: 'bg-emerald-500' }, 'ส': { t: 'สาย', c: 'bg-amber-500' }, 'ล': { t: 'ลา', c: 'bg-sky-500' }, 'ป': { t: 'ป่วย', c: 'bg-violet-500' }, 'ข': { t: 'ขาด', c: 'bg-rose-500' } };
+const PRESENT = ['ม', 'ส'];
+const ACTIVITY_LIST = ['แนะแนว', 'ลูกเสือ/เนตรนารี/ยุวกาชาด', 'ชุมนุม', 'กิจกรรมเพื่อสังคมและสาธารณประโยชน์'];
+const STUDENT_STATUSES = ['กำลังศึกษา', 'ย้ายเข้า', 'ย้ายออก', 'พักการเรียน', 'จบการศึกษา', 'ลาออก'];
+const ACTIVE_STATUSES = ['กำลังศึกษา', 'ย้ายเข้า'];
+const GRADE_LEVELS = ['อ.1', 'อ.2', 'อ.3', 'ป.1', 'ป.2', 'ป.3', 'ป.4', 'ป.5', 'ป.6', 'ม.1', 'ม.2', 'ม.3', 'ม.4', 'ม.5', 'ม.6'];
+const LEARNING_AREAS = ['ภาษาไทย', 'คณิตศาสตร์', 'วิทยาศาสตร์และเทคโนโลยี', 'สังคมศึกษา ศาสนาและวัฒนธรรม', 'สุขศึกษาและพลศึกษา', 'ศิลปะ', 'การงานอาชีพ', 'ภาษาต่างประเทศ', 'อื่น ๆ'];
+
+/* ---------------- storage / API ---------------- */
+function store(k, v) {
+  try {
+    if (v === undefined) return localStorage.getItem(k);
+    if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v);
+  } catch (e) { return null; }
+}
+/* ---------------- โหมดการทำงาน ----------------
+ * 1) เปิดผ่าน URL ของ Apps Script Web App → เรียก google.script.run
+ * 2) เปิดจาก GitHub Pages / เว็บอื่น → เรียก Web App ผ่าน fetch (doPost) โดยใช้ URL จาก config.js หรือที่ตั้งไว้ในเบราว์เซอร์ */
+const IN_GAS = !!(window.google && google.script && google.script.run);
+const API_URL_RE = /^https:\/\/script\.google\.com\/(a\/[^/]+\/)?macros\/s\/[\w-]+\/exec$/;
+function apiUrl() {
+  const cfg = String(window.SGMS_API_URL || '').trim();
+  if (API_URL_RE.test(cfg)) return cfg;
+  const saved = String(store('sgms_api_url') || '').trim();
+  return API_URL_RE.test(saved) ? saved : '';
+}
+function handleApiResult(o, resolve, reject) {
+  if (o.ok) return resolve(o.data);
+  if (o.error === 'SESSION_EXPIRED') { sessionExpired(); return reject(new Error('หมดเวลาการใช้งาน กรุณาเข้าสู่ระบบใหม่')); }
+  reject(new Error(o.error));
+}
+function api(action, payload) {
+  return new Promise((resolve, reject) => {
+    if (!IN_GAS) {
+      const url = apiUrl();
+      if (!url) return reject(new Error('ยังไม่ได้ตั้งค่า URL ของ Apps Script Web App'));
+      // text/plain = simple request ไม่ต้องมี CORS preflight (Apps Script ไม่รองรับ OPTIONS)
+      return fetch(url, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action, payload: payload || {}, token: S.token || '' }) })
+        .then(r => { if (!r.ok) throw new Error('เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ (HTTP ' + r.status + ')'); return r.text(); })
+        .then(t => { let o; try { o = JSON.parse(t); } catch (e) { throw new Error('ข้อมูลตอบกลับไม่ถูกต้อง — ตรวจว่า Web App ตั้ง "ผู้ที่มีสิทธิ์เข้าถึง: ทุกคน" และ Deploy เวอร์ชันล่าสุดแล้ว'); } handleApiResult(o, resolve, reject); })
+        .catch(e => reject(e instanceof TypeError ? new Error('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — ตรวจอินเทอร์เน็ต หรือ URL ของ Web App') : e));
+    }
+    google.script.run
+      .withSuccessHandler(r => {
+        let o; try { o = JSON.parse(r); } catch (e) { return reject(new Error('ข้อมูลตอบกลับไม่ถูกต้อง')); }
+        handleApiResult(o, resolve, reject);
+      })
+      .withFailureHandler(e => reject(new Error((e && e.message) || String(e))))
+      .api(action, payload || {}, S.token || '');
+  });
+}
+
+/* ---------------- DOM helpers ---------------- */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function opts(list, sel, ph) {
+  return (ph !== undefined ? `<option value="">${esc(ph)}</option>` : '') + list.map(o => {
+    const v = typeof o === 'object' ? o.v : o, t = typeof o === 'object' ? o.t : o;
+    return `<option value="${esc(v)}" ${String(v) === String(sel) ? 'selected' : ''}>${esc(t)}</option>`;
+  }).join('');
+}
+function on(root, ev, sel, fn) { root.addEventListener(ev, e => { const t = e.target.closest(sel); if (t && root.contains(t)) fn(e, t); }); }
+function debounce(fn, ms = 250) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+
+function toast(msg, type = 'ok') {
+  const c = { ok: 'bg-emerald-600', err: 'bg-rose-600', warn: 'bg-amber-500', info: 'bg-slate-800' }[type] || 'bg-slate-800';
+  const el = document.createElement('div');
+  el.className = `${c} text-white text-sm px-4 py-3 rounded-xl shadow-lg pointer-events-auto fade-in max-w-md`;
+  el.textContent = msg;
+  $('#toastWrap').appendChild(el);
+  setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .3s'; setTimeout(() => el.remove(), 300); }, type === 'err' ? 6000 : 3200);
+}
+let _loadingN = 0;
+function loading(onState, text) {
+  _loadingN += onState ? 1 : -1; if (_loadingN < 0) _loadingN = 0;
+  if (text) $('#loadingText').textContent = text;
+  $('#loadingMask').classList.toggle('hidden', _loadingN === 0);
+}
+async function run(fn, text) {
+  try { loading(true, text || 'กำลังประมวลผล...'); return await fn(); }
+  catch (e) { toast(e.message || String(e), 'err'); throw e; }
+  finally { loading(false); }
+}
+function modal({ title = '', body = '', footer = '', size = 'max-w-2xl', onClose } = {}) {
+  const wrap = document.createElement('div');
+  wrap.className = 'fixed inset-0 z-[70] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/40 fade-in';
+  wrap.innerHTML = `<div class="bg-white w-full ${size} rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col max-h-[92vh]">
+      <div class="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+        <h3 class="font-semibold text-lg">${title}</h3>
+        <button class="btn-ghost !p-1.5" data-close>${icon('x')}</button></div>
+      <div class="px-5 py-4 overflow-y-auto flex-1" data-body>${body}</div>
+      ${footer ? `<div class="px-5 py-3 border-t border-slate-100 flex flex-wrap justify-end gap-2" data-foot>${footer}</div>` : ''}
+    </div>`;
+  document.body.appendChild(wrap);
+  const close = () => { wrap.remove(); if (onClose) onClose(); };
+  on(wrap, 'click', '[data-close]', close);
+  wrap.addEventListener('mousedown', e => { if (e.target === wrap) close(); });
+  return { el: wrap, body: $('[data-body]', wrap), close };
+}
+function confirmBox(msg, { ok = 'ยืนยัน', danger = false, title = 'ยืนยันการทำรายการ' } = {}) {
+  return new Promise(res => {
+    const m = modal({ title, size: 'max-w-md', body: `<p class="text-slate-600 whitespace-pre-line">${msg}</p>`,
+      footer: `<button class="btn-outline" data-close>ยกเลิก</button><button class="${danger ? 'btn-danger' : 'btn'}" data-ok>${ok}</button>`,
+      onClose: () => res(false) });
+    $('[data-ok]', m.el).onclick = () => { m.el.remove(); res(true); };
+  });
+}
+function icon(n, cls = 'w-5 h-5') {
+  const P = {
+    home: 'M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z', cal: 'M4 6h16v15H4zM4 10h16M8 3v4M16 3v4',
+    users: 'M16 20v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8M22 20v-2a4 4 0 0 0-3-3.9M16 2.1a4 4 0 0 1 0 7.8',
+    user: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8',
+    book: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5zM4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5',
+    assign: 'M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11',
+    doc: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h8',
+    clock: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20M12 6v6l4 2', check: 'M20 6L9 17l-5-5',
+    chart: 'M3 3v18h18M7 15l4-4 3 3 5-6', logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
+    menu: 'M3 6h18M3 12h18M3 18h18', x: 'M18 6L6 18M6 6l12 12',
+    print: 'M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v8H6z',
+    heart: 'M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21.2l8.8-8.8a5.5 5.5 0 0 0 0-7.8z',
+    star: 'M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z',
+    upload: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12',
+    download: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3',
+    plus: 'M12 5v14M5 12h14', edit: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z',
+    trash: 'M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6', search: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16M21 21l-4.3-4.3',
+    gear: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
+    lock: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4', alert: 'M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z',
+    key: 'M21 2l-2 2m-7.6 7.6a5.5 5.5 0 1 1-7.8 7.8 5.5 5.5 0 0 1 7.8-7.8zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4'
+  };
+  return `<svg class="${cls} shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${P[n] || ''}"/></svg>`;
+}
+
+/* ---------------- formatters ---------------- */
+const TH_MONTHS = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+function todayISO() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+function thDate(iso, short) {
+  if (!iso) return '-';
+  const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/); if (!m) return iso;
+  const y = +m[1] < 2400 ? +m[1] + 543 : +m[1];
+  return short ? `${+m[3]}/${+m[2]}/${String(y).slice(-2)}` : `${+m[3]} ${TH_MONTHS[+m[2] - 1]} ${y}`;
+}
+function beYear() { return new Date().getFullYear() + 543; }
+function termLabel(t) { if (!t) return '-'; return t.term === 'ปี' ? `ปีการศึกษา ${t.year}` : `ภาคเรียนที่ ${t.term}/${t.year}`; }
+function curTerm() { return S.terms.find(t => t.term_id === S.termId) || null; }
+function fullName(s) { return s ? `${s.prefix || ''}${s.first_name || ''} ${s.last_name || ''}`.trim() : ''; }
+function subjOf(id) { return S.subjects.find(s => s.subject_id === id) || {}; }
+function teacherName(id) { const t = S.teachers.find(x => x.user_id === id); return t ? t.name : '-'; }
+function isAdmin() { return S.user && S.user.role === 'ADMIN'; }
+function fmtN(v, d = 2) { if (v === '' || v == null || isNaN(v)) return '-'; const n = Number(v); return Number.isInteger(n) ? String(n) : n.toFixed(d).replace(/\.?0+$/, ''); }
+function gradeBadge(g) {
+  if (g === '' || g == null) return '<span class="text-slate-300">-</span>';
+  const c = g === 'ร' || g === 'มส' ? 'bg-amber-100 text-amber-700' : +g >= 3 ? 'bg-emerald-100 text-emerald-700' : +g >= 2 ? 'bg-sky-100 text-sky-700' : +g >= 1 ? 'bg-slate-100 text-slate-700' : 'bg-rose-100 text-rose-700';
+  return `<span class="badge ${c} text-sm px-2.5">${esc(g)}</span>`;
+}
+function progressBar(pct, small) {
+  const p = Math.max(0, Math.min(100, Math.round(pct || 0)));
+  const c = p >= 100 ? 'bg-emerald-500' : p >= 60 ? 'bg-brand-500' : p >= 30 ? 'bg-amber-500' : 'bg-rose-500';
+  return `<div class="flex items-center gap-2"><div class="flex-1 ${small ? 'h-1.5' : 'h-2'} rounded-full bg-slate-100 overflow-hidden"><div class="${c} h-full rounded-full" style="width:${p}%"></div></div><span class="text-xs tabular-nums text-slate-500 w-9 text-right">${p}%</span></div>`;
+}
+function logoImg(url, cls = 'h-10 w-10') {
+  return url ? `<img src="${esc(url)}" class="${cls} object-contain rounded" alt="logo">`
+    : `<div class="${cls} rounded-xl bg-brand-600 text-white grid place-items-center font-bold">${icon('book', 'w-1/2 h-1/2')}</div>`;
+}
+function emptyState(text, sub = '') {
+  return `<div class="text-center py-14 text-slate-400"><div class="mx-auto w-12 h-12 rounded-2xl bg-slate-100 grid place-items-center mb-3">${icon('doc', 'w-6 h-6')}</div><div class="font-medium text-slate-500">${text}</div><div class="text-sm">${sub}</div></div>`;
+}
+function skeleton() { return `<div class="space-y-3 animate-pulse"><div class="h-24 bg-slate-200/70 rounded-2xl"></div><div class="h-64 bg-slate-200/70 rounded-2xl"></div></div>`; }
+
+/* ---------------- Grade engine (เหมือนฝั่ง server) ---------------- */
+function gradeOf(total) { const t = Math.round(Number(total) + 1e-9); for (const [min, g] of GRADE_SCALE) if (t >= min) return g; return '0'; }
+function calcRow(items, scores, rc, re, special) {
+  let cMax = 0, cRaw = 0, eMax = 0, eRaw = 0, filled = 0;
+  items.forEach(it => {
+    const m = Number(it.max_score) || 0, v = scores[it.item_id];
+    const has = v !== '' && v != null && !isNaN(v); if (has) filled++;
+    const n = has ? Number(v) : 0;
+    if (it.category === 'FINAL') { eMax += m; eRaw += n; } else { cMax += m; cRaw += n; }
+  });
+  const collect = cMax ? cRaw / cMax * rc : 0, exam = eMax ? eRaw / eMax * re : 0;
+  const total = Math.round((collect + exam) * 100) / 100;
+  return { collect: filled ? Math.round(collect * 100) / 100 : '', exam: filled ? Math.round(exam * 100) / 100 : '', total: filled ? total : '',
+    grade: special ? special : (filled ? gradeOf(total) : ''), filled };
+}
+function gpaOf(subjects) {
+  let p = 0, c = 0; const zero = S.settings.gpa_special_as_zero !== 'FALSE';
+  subjects.forEach(s => { const cr = +s.credit || 0, g = s.final_grade; if (!cr || g === '' || g == null) return; if (!isNaN(g)) { p += g * cr; c += cr; } else if (zero) c += cr; });
+  return c ? Math.floor(p / c * 100 + 1e-9) / 100 : null;
+}
+
+/* ---------------- Thai ID / normalization ---------------- */
+function validThaiId(id) {
+  if (!/^\d{13}$/.test(id)) return false;
+  let s = 0; for (let i = 0; i < 12; i++) s += +id[i] * (13 - i);
+  return (11 - s % 11) % 10 === +id[12];
+}
+function normId(v) { const raw = String(v == null ? '' : v); if (/e\+/i.test(raw)) return { id: '', sci: true }; const s = raw.replace(/[\s-]/g, '').toUpperCase(); return { id: /^(\d{13}|G\d{12})$/.test(s) ? s : '', sci: false }; }
+function normGrade(v) {
+  let s = String(v == null ? '' : v).trim(), m;
+  if ((m = s.match(/ประถมศึกษาปีที่\s*(\d)/))) return 'ป.' + m[1];
+  if ((m = s.match(/มัธยมศึกษาปีที่\s*(\d)/))) return 'ม.' + m[1];
+  if ((m = s.match(/อนุบาล(?:ปีที่)?\s*(\d)/))) return 'อ.' + m[1];
+  if ((m = s.match(/^(ป|ม|อ)\s*\.?\s*(\d)/))) return m[1] + '.' + m[2];
+  return s.replace(/\s/g, '');
+}
+function normGender(v, prefix) {
+  const s = String(v || '').trim().toLowerCase();
+  if (['ช', 'ชาย', '1', 'm', 'male'].includes(s)) return 'ชาย';
+  if (['ญ', 'หญิง', '2', 'f', 'female'].includes(s)) return 'หญิง';
+  const p = String(prefix || '');
+  if (/^(เด็กชาย|ด\.ช\.|นาย)/.test(p)) return 'ชาย';
+  if (/^(เด็กหญิง|ด\.ญ\.|นางสาว|นาง|น\.ส\.)/.test(p)) return 'หญิง';
+  return v ? String(v) : '';
+}
+function normDate(v) {   // → dd/mm/yyyy (พ.ศ.)
+  if (v === '' || v == null) return '';
+  let d, m, y;
+  if (v instanceof Date && !isNaN(v)) { d = v.getDate(); m = v.getMonth() + 1; y = v.getFullYear(); }
+  else if (typeof v === 'number' && window.XLSX) { const o = XLSX.SSF.parse_date_code(v); if (!o) return ''; d = o.d; m = o.m; y = o.y; }
+  else {
+    const s = String(v).trim(); let x;
+    if ((x = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/))) { y = +x[1]; m = +x[2]; d = +x[3]; }
+    else if ((x = s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})/))) { d = +x[1]; m = +x[2]; y = +x[3]; if (y < 100) y += 2500; }
+    else return s;
+  }
+  if (y < 2400) y += 543;
+  return `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`;
+}
+function ageMonths(birth, atISO) {
+  const m = String(birth || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); if (!m) return null;
+  const by = +m[3] - 543, bm = +m[2]; const at = atISO ? new Date(atISO) : new Date();
+  return (at.getFullYear() - by) * 12 + (at.getMonth() + 1 - bm);
+}
+
+/* ---------------- Excel / CSV ---------------- */
+/** อ่านไฟล์ Excel/CSV → { headers, rows[] } (หาแถวหัวตารางอัตโนมัติ) */
+function readSheetFile(file, mustHave = ['ชื่อ']) {
+  return new Promise((resolve, reject) => {
+    if (!window.XLSX) return reject(new Error('โหลดไลบรารีอ่าน Excel ไม่สำเร็จ'));
+    const fr = new FileReader();
+    fr.onload = e => {
+      try {
+        // CSV: อ่านเป็นข้อความล้วน (raw) — ป้องกันไลบรารีตีความวันที่ วว/ดด/ปปปป เป็น ดด/วว และตัดเลข 13 หลัก
+        const isCsv = /\.(csv|txt)$/i.test(file.name || '');
+        const wb = XLSX.read(new Uint8Array(e.target.result), isCsv ? { type: 'array', raw: true, codepage: 65001 } : { type: 'array', cellDates: true, codepage: 874 });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
+        let hi = aoa.findIndex((r, i) => i < 15 && mustHave.every(k => r.some(c => String(c).replace(/\s/g, '').includes(k))));
+        if (hi < 0) hi = 0;
+        // หัวคอลัมน์ซ้ำ (เช่น DMC มี "เลขประจำตัวนักเรียน" 2 คอลัมน์) → เติม (2), (3) ไม่ให้ข้อมูลทับกัน
+        const seenH = {};
+        const headers = aoa[hi].map(h => { const k = String(h).trim(); if (!k) return ''; seenH[k] = (seenH[k] || 0) + 1; return seenH[k] > 1 ? `${k} (${seenH[k]})` : k; });
+        const rows = aoa.slice(hi + 1).filter(r => r.some(c => String(c).trim() !== '')).map((r, i) => {
+          const o = { _line: hi + i + 2 }; headers.forEach((h, j) => { if (h) o[h] = r[j]; }); return o;
+        });
+        resolve({ headers, rows, rawHeaders: aoa[hi].map(h => String(h)) });
+      } catch (err) { reject(err); }
+    };
+    fr.onerror = () => reject(new Error('อ่านไฟล์ไม่สำเร็จ'));
+    fr.readAsArrayBuffer(file);
+  });
+}
+/** จับคู่หัวคอลัมน์กับฟิลด์ตามรายการชื่อแทน (exact ก่อน แล้วค่อย contains) */
+function mapHeaders(headers, aliases) {
+  const norm = s => String(s).replace(/[\s()]/g, '').toLowerCase(), used = new Set(), map = {};
+  Object.keys(aliases).forEach(f => {
+    const h = headers.find(h => !used.has(h) && aliases[f].some(a => norm(a) === norm(h)));
+    if (h) { map[f] = h; used.add(h); }
+  });
+  Object.keys(aliases).forEach(f => {
+    if (map[f]) return;
+    // ขึ้นต้นด้วยชื่อแทนเท่านั้น และไม่ใช้คอลัมน์ข้อมูลผู้ปกครอง/โรงเรียน (กัน "บ้านเลขที่" ไปเป็น "เลขที่")
+    const h = headers.find(h => !used.has(h) && !/ผู้ปกครอง|บิดา|มารดา|โรงเรียน/.test(h) && aliases[f].some(a => norm(a).length > 2 && norm(h).startsWith(norm(a))));
+    if (h) { map[f] = h; used.add(h); }
+  });
+  return map;
+}
+/** หาคอลัมน์เลขประจำตัวประชาชนจากเนื้อข้อมูล (≥ 80% เป็นเลข 13 หลัก) เผื่อหัวคอลัมน์ตั้งชื่อไม่ตรง */
+function detectCitizenColumn(headers, rows) {
+  let best = null, bestR = 0;
+  const sample = rows.slice(0, 200);
+  headers.forEach(h => {
+    if (!h || !sample.length) return;
+    const ok = sample.filter(r => /^(\d{13}|G\d{12})$/i.test(String(r[h] == null ? '' : r[h]).replace(/[\s-]/g, ''))).length;
+    const ratio = ok / sample.length;
+    if (ratio > bestR) { bestR = ratio; best = h; }
+  });
+  return bestR >= 0.8 ? best : null;
+}
+function exportXlsx(aoa, filename, sheetName = 'Sheet1', opt = {}) {
+  if (!window.XLSX) return toast('ไม่พบไลบรารี Excel', 'err');
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  if (opt.textCols) {   // บังคับเป็นข้อความ (เช่น เลขประจำตัวประชาชน)
+    const rng = XLSX.utils.decode_range(ws['!ref']);
+    for (let R = 1; R <= rng.e.r; R++) opt.textCols.forEach(C => { const a = XLSX.utils.encode_cell({ r: R, c: C }); if (ws[a]) { ws[a].t = 's'; ws[a].v = String(ws[a].v); ws[a].z = '@'; } });
+  }
+  ws['!cols'] = aoa[0].map((_, i) => ({ wch: Math.min(40, Math.max(8, ...aoa.slice(0, 50).map(r => String(r[i] == null ? '' : r[i]).length + 2))) }));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
+  XLSX.writeFile(wb, filename);
+}
+function exportCsv(aoa, filename, opt = {}) {
+  // opt.quoteSpaces: ใส่ "" ให้ข้อความที่มีช่องว่าง (รูปแบบเดียวกับไฟล์ SchoolMIS) · opt.eol: ตัวขึ้นบรรทัด
+  const need = s => /[",\n\r]/.test(s) || (opt.quoteSpaces && / /.test(s));
+  const csv = aoa.map(r => r.map(c => { const s = String(c == null ? '' : c); return need(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(',')).join(opt.eol || '\r\n');
+  const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = filename; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+
+/* ---------------- Navigation ---------------- */
+const NAV = {
+  ADMIN: [
+    { id: 'a_dash', t: 'แดชบอร์ด', i: 'chart' }, { id: 'a_terms', t: 'ปีการศึกษา / ภาคเรียน', i: 'cal' },
+    { id: 'a_students', t: 'ข้อมูลนักเรียน', i: 'users' }, { id: 'a_teachers', t: 'บัญชีครู', i: 'user' },
+    { id: 'a_subjects', t: 'หลักสูตรและรายวิชา', i: 'book' }, { id: 'a_assign', t: 'มอบหมายงานสอน', i: 'assign' },
+    { id: 'a_dmc', t: 'ส่งออกข้อมูล DMC', i: 'heart' }, { id: 'a_mis', t: 'ส่งออกเกรดรายปี SchoolMIS', i: 'download' }, { id: 'a_template', t: 'ตั้งค่า & เทมเพลต ปพ.', i: 'gear' }, { id: 'a_audit', t: 'ประวัติการแก้ไข', i: 'clock' },
+    { sep: 'งานสอนของฉัน' }, { id: 't_home', t: 'งานของฉัน', i: 'home' }, { id: 't_att', t: 'เช็กชื่อเข้าเรียน', i: 'check' }
+  ],
+  TEACHER: [{ id: 't_home', t: 'งานของฉัน', i: 'home' }, { id: 't_att', t: 'เช็กชื่อเข้าเรียน', i: 'check' }]
+};
+function setTitle(t) { const el = $('#pageTitle'); if (el) el.textContent = t; }
+async function go(view, params = {}) {
+  if (S.guard && !(await S.guard())) return;
+  S.guard = null; S.view = view; S.params = params;
+  const base = view.startsWith('t_') && !NAV[S.user.role].some(n => n.id === view) ? 't_home' : view;
+  $$('[data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === view || b.dataset.nav === base));
+  closeDrawer();
+  // สร้าง element ใหม่ทุกครั้ง เพื่อล้าง event listener ของหน้าก่อน
+  const old = $('#view'), el = old.cloneNode(false); old.replaceWith(el);
+  el.innerHTML = skeleton();
+  window.scrollTo(0, 0);
+  const fn = VIEWS[view];
+  if (!fn) { const m = MOD_FOR_VIEW(view); el.innerHTML = MODS[m] ? emptyState('ไม่พบหน้า ' + view) : moduleErrorHtml([m]); return; }
+  try { await fn(el, params); }
+  catch (e) { el.innerHTML = `<div class="card p-6 text-rose-600">${icon('alert')} ${esc(e.message || e)}</div>`; }
+}
+function closeDrawer() { const sb = $('#sidebar'); if (sb) { sb.classList.add('-translate-x-full'); $('#backdrop').classList.add('hidden'); } }
+
+/* ---------------- Boot / Login / Shell ---------------- */
+/** หน้าตั้งค่าครั้งแรกเมื่อเปิดจาก GitHub Pages แต่ยังไม่ระบุ URL ของ Web App ใน config.js */
+function renderApiSetup(err) {
+  $('#app').innerHTML = `<div class="min-h-screen grid place-items-center p-5"><div class="card p-6 w-full max-w-lg space-y-4">
+    <div class="flex items-center gap-3">${logoImg('', 'h-11 w-11')}<div><div class="font-bold text-lg">เชื่อมต่อระบบงานทะเบียนและวัดผล</div><div class="text-sm text-slate-500">ระบุ URL ของ Google Apps Script Web App</div></div></div>
+    ${err ? `<div class="rounded-xl bg-rose-50 text-rose-700 text-sm px-3 py-2">${esc(err)}</div>` : ''}
+    <div><label class="label">Web App URL (ลงท้ายด้วย /exec)</label><input id="apiIn" class="input" placeholder="https://script.google.com/macros/s/xxxx/exec" value="${esc(store('sgms_api_url') || '')}"></div>
+    <button class="btn w-full" id="apiGo">เชื่อมต่อ</button>
+    <p class="text-xs text-slate-500">ค่านี้จะถูกจำไว้ในเบราว์เซอร์นี้เท่านั้น · ผู้ดูแลควรใส่ URL ในไฟล์ <code>docs/config.js</code> ของ repository เพื่อให้ครูและนักเรียนทุกคนเข้าใช้ได้ทันที</p></div></div>`;
+  $('#apiGo').onclick = () => {
+    const v = $('#apiIn').value.trim();
+    if (!API_URL_RE.test(v)) return toast('URL ไม่ถูกต้อง ต้องอยู่ในรูป https://script.google.com/macros/s/.../exec', 'err');
+    store('sgms_api_url', v); boot();
+  };
+}
+async function boot() {
+  if (!IN_GAS && !apiUrl()) return renderApiSetup();
+  try { S.pub = await api('portalInit'); S.settings = Object.assign({}, S.pub.settings); }
+  catch (e) {
+    if (!IN_GAS && !API_URL_RE.test(String(window.SGMS_API_URL || ''))) return renderApiSetup(e.message);
+    $('#app').innerHTML = `<div class="p-8 text-center text-rose-600">${esc(e.message)}<div class="text-sm text-slate-500 mt-2">ตรวจสอบว่าได้รันฟังก์ชัน setup() และ Deploy Web App แบบ "ทุกคน" แล้ว</div></div>`; return; }
+  S.token = store('sgms_token');
+  if (S.token) {
+    try { await loadBootstrap(); renderShell(); return go(isAdmin() ? 'a_dash' : 't_home'); }
+    catch (e) { S.token = null; store('sgms_token', null); }
+  }
+  renderLogin();
+}
+async function loadBootstrap() {
+  const b = await api('bootstrap');
+  S.user = b.user; S.settings = b.settings; S.terms = b.terms; S.subjects = b.subjects; S.teachers = b.teachers; S.consts = b.constants;
+  const saved = store('sgms_term');
+  const cur = S.terms.find(t => t.is_current === 'TRUE');
+  S.termId = (saved && S.terms.some(t => t.term_id === saved)) ? saved : (cur ? cur.term_id : (S.terms[0] || {}).term_id || '');
+}
+function sessionExpired() {
+  if (!S.token) return;
+  S.token = null; store('sgms_token', null);
+  toast('หมดเวลาการใช้งาน กรุณาเข้าสู่ระบบใหม่', 'warn');
+  renderLogin();
+}
+function renderLogin(tab = 'staff') {
+  const st = S.settings || {};
+  $('#app').innerHTML = `
+  <div class="min-h-screen grid lg:grid-cols-2">
+    <div class="hidden lg:flex flex-col justify-between bg-gradient-to-br from-brand-700 via-brand-800 to-slate-900 text-white p-12 relative overflow-hidden">
+      <div class="absolute -right-24 -top-24 w-96 h-96 rounded-full bg-white/5"></div>
+      <div class="absolute -left-10 bottom-10 w-64 h-64 rounded-full bg-white/5"></div>
+      <div class="flex items-center gap-3 relative">${logoImg(st.logo_url, 'h-14 w-14 bg-white p-1')}
+        <div><div class="font-semibold text-lg">${esc(st.school_name || 'โรงเรียน')}</div><div class="text-brand-200 text-sm">${esc(st.area_office || '')}</div></div></div>
+      <div class="relative"><h1 class="text-4xl font-bold leading-tight">ระบบสารสนเทศ<br>งานทะเบียนและวัดผล</h1>
+        <p class="mt-4 text-brand-200 max-w-md">บันทึกคะแนน เช็กชื่อ ประเมินคุณลักษณะ ติดตามงานค้าง และออกเอกสาร ปพ.5 / ปพ.6 ได้ในที่เดียว</p>
+        <div class="mt-8 grid grid-cols-3 gap-3 max-w-md text-sm">
+          ${['บันทึกคะแนน', 'เช็กเวลาเรียน', 'พิมพ์ ปพ.'].map(x => `<div class="rounded-xl bg-white/10 px-3 py-3">${x}</div>`).join('')}</div></div>
+      <div class="text-brand-300 text-xs relative">ปีการศึกษา ${beYear()}</div>
+    </div>
+    <div class="flex items-center justify-center p-5 sm:p-10">
+      <div class="w-full max-w-md">
+        <div class="lg:hidden flex items-center gap-3 mb-6">${logoImg(st.logo_url, 'h-12 w-12')}<div><div class="font-semibold">${esc(st.school_name || 'โรงเรียน')}</div><div class="text-xs text-slate-500">ระบบงานทะเบียนและวัดผล</div></div></div>
+        <div class="flex border-b border-slate-200 mb-6">
+          <button class="tab ${tab === 'staff' ? 'active' : ''}" data-tab="staff">ครู / เจ้าหน้าที่</button>
+          <button class="tab ${tab === 'student' ? 'active' : ''}" data-tab="student">นักเรียน / ผู้ปกครอง</button>
+        </div>
+        <div id="loginPane"></div>
+      </div>
+    </div>
+  </div>`;
+  on($('#app'), 'click', '[data-tab]', (e, b) => renderLogin(b.dataset.tab));
+  if (tab === 'student') { if (!MODS.Portal) { $('#loginPane').innerHTML = moduleErrorHtml(['Portal']); return; } return Portal.renderForm($('#loginPane')); }
+  $('#loginPane').innerHTML = `
+    <h2 class="text-2xl font-bold">เข้าสู่ระบบ</h2><p class="text-slate-500 text-sm mb-6">สำหรับนายทะเบียน ครูผู้สอน และครูประจำชั้น</p>
+    <form id="loginForm" class="space-y-4">
+      <div><label class="label">ชื่อผู้ใช้</label><input class="input !py-2.5" name="username" autocomplete="username" required></div>
+      <div><label class="label">รหัสผ่าน</label><input class="input !py-2.5" type="password" name="password" autocomplete="current-password" required></div>
+      <button class="btn w-full !py-2.5">เข้าสู่ระบบ</button>
+    </form>`;
+  $('#loginForm').onsubmit = async e => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      const r = await run(() => api('login', { username: f.get('username'), password: f.get('password') }), 'กำลังเข้าสู่ระบบ...');
+      S.token = r.token; store('sgms_token', r.token);
+      await run(loadBootstrap);
+      renderShell();
+      await go(isAdmin() ? 'a_dash' : 't_home');
+      if (r.user.must_change) changePasswordModal(true);
+    } catch (err) { /* แจ้งแล้ว */ }
+  };
+}
+function renderShell() {
+  const miss = missingMods();
+  if (miss.length) setTimeout(() => toast('ไฟล์ ' + miss.map(m => 'JS_' + m).join(', ') + ' โหลดไม่สำเร็จ บางเมนูจะใช้งานไม่ได้', 'err'), 300);
+  const nav = NAV[S.user.role] || NAV.TEACHER, st = S.settings;
+  $('#app').innerHTML = `
+  <div class="min-h-screen">
+    <aside id="sidebar" class="fixed inset-y-0 left-0 z-50 w-72 lg:w-64 bg-white border-r border-slate-200 -translate-x-full lg:translate-x-0 transition-transform flex flex-col">
+      <div class="h-16 flex items-center gap-3 px-4 border-b border-slate-100">${logoImg(st.logo_url, 'h-9 w-9')}
+        <div class="min-w-0"><div class="font-semibold text-sm truncate">${esc(st.school_name || 'โรงเรียน')}</div><div class="text-[11px] text-slate-400">งานทะเบียนและวัดผล</div></div></div>
+      <nav class="flex-1 overflow-y-auto p-3 space-y-1">
+        ${nav.map(n => n.sep ? `<div class="px-3 pt-4 pb-1 text-[11px] font-semibold tracking-wide text-slate-400">${n.sep}</div>`
+          : `<button data-nav="${n.id}" class="nav-item">${icon(n.i)}<span>${n.t}</span></button>`).join('')}
+      </nav>
+      <div class="p-3 border-t border-slate-100">
+        <div class="flex items-center gap-3 px-2 py-2"><div class="w-9 h-9 rounded-full bg-brand-100 text-brand-700 grid place-items-center font-semibold">${esc((S.user.name || '?').replace(/^(นาย|นางสาว|นาง|ว่าที่ร้อยตรี)/, '').charAt(0))}</div>
+          <div class="min-w-0 flex-1"><div class="text-sm font-medium truncate">${esc(S.user.name)}</div><div class="text-xs text-slate-400">${S.user.role === 'ADMIN' ? 'ผู้ดูแลระบบ / นายทะเบียน' : 'ครู'}</div></div></div>
+        <div class="grid grid-cols-2 gap-2 mt-1">
+          <button class="btn-ghost !text-xs" id="btnPw">${icon('key', 'w-4 h-4')}เปลี่ยนรหัส</button>
+          <button class="btn-ghost !text-xs !text-rose-600" id="btnLogout">${icon('logout', 'w-4 h-4')}ออกจากระบบ</button></div>
+      </div>
+    </aside>
+    <div id="backdrop" class="fixed inset-0 bg-slate-900/30 z-40 hidden lg:hidden"></div>
+    <div class="lg:pl-64 flex flex-col min-h-screen">
+      <header class="h-16 bg-white/85 backdrop-blur border-b border-slate-200 sticky top-0 z-30 flex items-center gap-3 px-3 sm:px-6">
+        <button id="menuBtn" class="btn-ghost !p-2 lg:hidden">${icon('menu')}</button>
+        <h1 id="pageTitle" class="font-semibold text-base sm:text-lg truncate flex-1"></h1>
+        <select id="termSel" class="input !w-auto !py-1.5 text-xs sm:text-sm">${S.terms.map(t => `<option value="${t.term_id}" ${t.term_id === S.termId ? 'selected' : ''}>${termLabel(t)}${t.is_current === 'TRUE' ? ' (ปัจจุบัน)' : ''}${t.locked === 'TRUE' ? ' 🔒' : ''}</option>`).join('')}</select>
+      </header>
+      <main id="view" class="p-3 sm:p-6 flex-1 max-w-[1600px] w-full mx-auto"></main>
+    </div>
+  </div>`;
+  on($('#sidebar'), 'click', '[data-nav]', (e, b) => go(b.dataset.nav));
+  $('#menuBtn').onclick = () => { $('#sidebar').classList.remove('-translate-x-full'); $('#backdrop').classList.remove('hidden'); };
+  $('#backdrop').onclick = closeDrawer;
+  $('#termSel').onchange = e => { S.termId = e.target.value; store('sgms_term', S.termId); go(S.view.startsWith('t_') && S.view !== 't_att' ? 't_home' : S.view, {}); };
+  $('#btnLogout').onclick = async () => {
+    if (!(await confirmBox('ต้องการออกจากระบบหรือไม่?', { ok: 'ออกจากระบบ' }))) return;
+    try { await api('logout'); } catch (e) { }
+    S.token = null; store('sgms_token', null); renderLogin();
+  };
+  $('#btnPw').onclick = () => changePasswordModal(false);
+}
+function refreshTermSelect() {
+  const el = $('#termSel'); if (!el) return;
+  el.innerHTML = S.terms.map(t => `<option value="${t.term_id}" ${t.term_id === S.termId ? 'selected' : ''}>${termLabel(t)}${t.is_current === 'TRUE' ? ' (ปัจจุบัน)' : ''}${t.locked === 'TRUE' ? ' 🔒' : ''}</option>`).join('');
+}
+function changePasswordModal(force) {
+  const m = modal({
+    title: force ? 'กรุณาตั้งรหัสผ่านใหม่ก่อนใช้งาน' : 'เปลี่ยนรหัสผ่าน', size: 'max-w-md',
+    body: `<form id="pwForm" class="space-y-3">
+      ${force ? '<p class="text-sm text-amber-700 bg-amber-50 rounded-xl p-3">บัญชีนี้ใช้รหัสผ่านเริ่มต้น เพื่อความปลอดภัยกรุณาตั้งรหัสผ่านใหม่</p>' : ''}
+      <div><label class="label">รหัสผ่านเดิม</label><input type="password" class="input" name="old" required></div>
+      <div><label class="label">รหัสผ่านใหม่ (อย่างน้อย 6 ตัวอักษร)</label><input type="password" class="input" name="nw" minlength="6" required></div>
+      <div><label class="label">ยืนยันรหัสผ่านใหม่</label><input type="password" class="input" name="nw2" minlength="6" required></div></form>`,
+    footer: `${force ? '' : '<button class="btn-outline" data-close>ยกเลิก</button>'}<button class="btn" id="pwSave">บันทึก</button>`
+  });
+  if (force) $('[data-close]', m.el).remove();
+  $('#pwSave').onclick = async () => {
+    const f = new FormData($('#pwForm'));
+    if (f.get('nw') !== f.get('nw2')) return toast('รหัสผ่านใหม่ไม่ตรงกัน', 'err');
+    await run(() => api('changePassword', { old_password: f.get('old'), new_password: f.get('nw') }));
+    toast('เปลี่ยนรหัสผ่านเรียบร้อย'); m.close();
+  };
+}
+
+/* ---------------- Shared picker: นักเรียนในหน้าจอ ---------------- */
+function studentCell(s, sub) {
+  return `<div class="min-w-0"><div class="font-medium truncate">${esc(fullName(s))}${ACTIVE_STATUSES.includes(s.status) ? '' : ` <span class="badge bg-rose-50 text-rose-600">${esc(s.status)}</span>`}</div>
+    <div class="text-xs text-slate-400">${esc(sub != null ? sub : (s.student_code || ''))}</div></div>`;
+}
+
+document.addEventListener('DOMContentLoaded', boot);
+</script>

@@ -1,0 +1,78 @@
+<style type="text/tailwindcss">
+  @layer components {
+    .card { @apply bg-white rounded-2xl border border-slate-200/80 shadow-sm; }
+    .btn { @apply inline-flex items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-brand-700 active:scale-[.98] transition disabled:opacity-50 disabled:pointer-events-none; }
+    .btn-sm { @apply px-3 py-1.5 text-xs rounded-lg; }
+    .btn-outline { @apply inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 active:scale-[.98] transition disabled:opacity-50; }
+    .btn-ghost { @apply inline-flex items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 transition; }
+    .btn-danger { @apply inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-700 transition; }
+    .btn-success { @apply inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 transition; }
+    .input { @apply w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm placeholder-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-100; }
+    .label { @apply mb-1 block text-xs font-medium text-slate-600; }
+    .badge { @apply inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap; }
+    .nav-item { @apply flex w-full items-center gap-3 rounded-xl px-3 py-2 text-sm text-slate-600 hover:bg-slate-100 transition text-left; }
+    .nav-item.active { @apply bg-brand-50 text-brand-700 font-semibold; }
+    .tbl { @apply w-full text-sm; }
+    .tbl thead th { @apply bg-slate-50 text-left text-xs font-semibold text-slate-600 px-3 py-2 border-b border-slate-200 whitespace-nowrap; }
+    .tbl tbody td { @apply px-3 py-2 border-b border-slate-100 align-middle; }
+    .tbl tbody tr:hover td { @apply bg-slate-50/60; }
+    .chip { @apply inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs; }
+    .tab { @apply px-4 py-2 text-sm font-medium text-slate-500 border-b-2 border-transparent hover:text-slate-700; }
+    .tab.active { @apply text-brand-700 border-brand-600; }
+  }
+</style>
+<style>
+  body { -webkit-tap-highlight-color: transparent; }
+  .spinner { width: 22px; height: 22px; border-radius: 9999px; border: 3px solid #c7d2fe; border-top-color: #4f46e5; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .fade-in { animation: fadeIn .18s ease-out; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  ::-webkit-scrollbar { width: 9px; height: 9px; } ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9px; }
+
+  /* Gradebook grid */
+  .gb { border-collapse: separate; border-spacing: 0; }
+  .gb th, .gb td { border-bottom: 1px solid #eef2f7; border-right: 1px solid #f1f5f9; padding: 4px 6px; white-space: nowrap; }
+  .gb thead th { position: sticky; top: 0; z-index: 3; background: #f8fafc; font-size: 12px; }
+  .gb thead tr:nth-child(2) th { top: 30px; }
+  .gb .stick1 { position: sticky; left: 0; z-index: 2; background: #fff; }
+  .gb .stick2 { position: sticky; left: 44px; z-index: 2; background: #fff; box-shadow: 2px 0 0 #e2e8f0; }
+  .gb thead .stick1, .gb thead .stick2 { z-index: 4; background: #f8fafc; }
+  .gb input.sc { width: 56px; text-align: center; border: 1px solid #e2e8f0; border-radius: 8px; padding: 4px 2px; font-size: 13px; }
+  .gb input.sc:focus { outline: none; border-color: #6366f1; box-shadow: 0 0 0 3px rgba(99,102,241,.2); }
+  .gb input.sc.bad { border-color: #e11d48; background: #fff1f2; color: #be123c; }
+  .gb tr.dirty td.stick2 { box-shadow: inset 3px 0 0 #f59e0b, 2px 0 0 #e2e8f0; }
+  .att-btn { min-width: 40px; height: 34px; border-radius: 10px; font-size: 13px; font-weight: 600; border: 1px solid #e2e8f0; background: #fff; color: #64748b; transition: all .1s; }
+  .att-btn.on { color: #fff; border-color: transparent; }
+
+  /* ===================== PRINT (A4) ===================== */
+  #printArea { display: none; }
+  body.printing #app { display: none; }
+  body.printing #printArea { display: block; background: #e2e8f0; min-height: 100vh; }
+  #printToolbar { position: sticky; top: 0; z-index: 60; }
+  .pg { background: #fff; width: 210mm; min-height: 297mm; margin: 0 auto 8mm; padding: 14mm 14mm 12mm; box-shadow: 0 4px 24px rgba(15,23,42,.15);
+        font-family: 'Sarabun', sans-serif; font-size: 11.5pt; color: #000; line-height: 1.45; box-sizing: border-box; }
+  body.landscape .pg { width: 297mm; min-height: 210mm; }
+  .pg h2 { font-size: 15pt; font-weight: 700; text-align: center; margin: 0; }
+  .pg h3 { font-size: 12.5pt; font-weight: 700; margin: 10px 0 4px; }
+  .pt { width: 100%; border-collapse: collapse; font-size: 10pt; }
+  .pt th, .pt td { border: 1px solid #000; padding: 2px 4px; vertical-align: middle; }
+  .pt th { font-weight: 600; text-align: center; background: #f1f5f9; }
+  .pt thead { display: table-header-group; }
+  .pt tr { page-break-inside: avoid; break-inside: avoid; }
+  .pt .c { text-align: center; } .pt .r { text-align: right; }
+  .vtext { writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; max-height: 34mm; font-weight: 500; }
+  .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 18px; font-size: 11pt; }
+  .dots { border-bottom: 1px dotted #000; padding: 0 6px; font-weight: 600; }
+  .sigs { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 24px; margin-top: 16px; text-align: center; font-size: 10.5pt; page-break-inside: avoid; }
+  .sigs .sg { padding-top: 6px; }
+  .sigs.three { grid-template-columns: 1fr 1fr 1fr; }
+  .pp-logo { height: 22mm; width: auto; margin: 0 auto 4px; display: block; object-fit: contain; }
+  @media print {
+    body.printing #printArea { background: #fff; }
+    #printToolbar { display: none !important; }
+    .pg { width: auto !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; box-shadow: none !important; page-break-after: always; break-after: page; }
+    .pg:last-child { page-break-after: auto; break-after: auto; }
+    .pt th { background: #f1f5f9 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    @page { size: A4 portrait; margin: 12mm; }
+  }
+</style>

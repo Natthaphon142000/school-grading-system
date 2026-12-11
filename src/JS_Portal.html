@@ -1,0 +1,105 @@
+<script>
+/* =====================================================================
+ * JS_Portal — ตรวจสอบผลการเรียนออนไลน์ (นักเรียน / ผู้ปกครอง ไม่ต้องสมัครสมาชิก)
+ * ===================================================================== */
+const Portal = {
+  renderForm(box) {
+    const pub = S.pub || { terms: [], settings: {} };
+    const needBirth = pub.settings.portal_require_birthdate === 'TRUE';
+    const cur = pub.terms.find(t => t.is_current === 'TRUE') || pub.terms[0] || {};
+    box.innerHTML = `
+      <h2 class="text-2xl font-bold">ตรวจสอบผลการเรียน</h2><p class="text-slate-500 text-sm mb-6">สำหรับนักเรียนและผู้ปกครอง ไม่ต้องสมัครสมาชิก</p>
+      <form id="pForm" class="space-y-4">
+        <div><label class="label">เลขประจำตัวประชาชน 13 หลัก</label>
+          <input class="input !py-2.5 tracking-wider tabular-nums text-lg" id="pId" inputmode="numeric" autocomplete="off" placeholder="x-xxxx-xxxxx-xx-x" required></div>
+        ${needBirth ? `<div><label class="label">วันเดือนปีเกิด</label><input type="date" class="input !py-2.5" id="pBirth" required></div>` : ''}
+        <div><label class="label">ปีการศึกษา / ภาคเรียน</label><select class="input !py-2.5" id="pTerm">${pub.terms.map(t => `<option value="${t.term_id}" ${t.term_id === cur.term_id ? 'selected' : ''}>${termLabel(t)}</option>`).join('')}</select></div>
+        <button class="btn w-full !py-2.5">${icon('search', 'w-4 h-4')}ตรวจสอบผลการเรียน</button>
+        <p class="text-xs text-slate-400">ข้อมูลส่วนบุคคลใช้เพื่อการตรวจสอบผลการเรียนเท่านั้น</p>
+      </form>`;
+    const idEl = $('#pId');
+    idEl.oninput = () => {   // จัดรูปแบบ 1-2345-67890-12-3
+      const d = idEl.value.replace(/\D/g, '').slice(0, 13), p = [1, 4, 5, 2, 1]; let o = '', i = 0;
+      p.forEach(n => { if (i < d.length) { o += (o ? '-' : '') + d.substr(i, n); i += n; } });
+      idEl.value = o;
+    };
+    $('#pForm').onsubmit = async e => {
+      e.preventDefault();
+      const id = idEl.value.replace(/\D/g, '');
+      if (id.length !== 13) return toast('กรุณากรอกเลขประจำตัวประชาชนให้ครบ 13 หลัก', 'err');
+      try {
+        const r = await run(() => api('portalLookup', { citizen_id: id, term_id: $('#pTerm').value, birth_date: needBirth ? $('#pBirth').value : '' }), 'กำลังค้นหาข้อมูล...');
+        Portal.renderResult(r);
+      } catch (err) { /* แจ้งแล้ว */ }
+    };
+  },
+
+  renderResult(r) {
+    const st = S.settings || {}, s = r.student, n = r.subjects.length;
+    const att = r.attendance, gpaTxt = r.gpa != null ? Number(r.gpa).toFixed(2) : '-';
+    const missing = r.subjects.reduce((a, x) => a + (x.items || []).filter(i => !(x.scores && x.scores[i.item_id] != null)).length, 0);
+    const card = (t, v, sub, c = '') => `<div class="card p-4"><div class="text-xs text-slate-500">${t}</div><div class="text-2xl font-bold mt-1 ${c}">${v}</div><div class="text-xs text-slate-400">${sub || ''}</div></div>`;
+    $('#app').innerHTML = `
+    <div class="min-h-screen bg-slate-50">
+      <header class="bg-white border-b border-slate-200 sticky top-0 z-20"><div class="max-w-5xl mx-auto px-4 h-16 flex items-center gap-3">
+        ${logoImg(st.logo_url, 'h-9 w-9')}<div class="flex-1 min-w-0"><div class="font-semibold truncate">${esc(st.school_name || '')}</div><div class="text-xs text-slate-400">ผลการเรียนออนไลน์</div></div>
+        <button class="btn-outline btn-sm" id="pBack">${icon('logout', 'w-4 h-4')}ออก</button></div></header>
+      <main class="max-w-5xl mx-auto p-4 space-y-5 fade-in">
+        <div class="card p-5 flex flex-wrap items-center gap-4">
+          <div class="w-14 h-14 rounded-2xl bg-brand-100 text-brand-700 grid place-items-center">${icon('user', 'w-7 h-7')}</div>
+          <div class="flex-1 min-w-[200px]"><div class="text-lg font-bold">${esc(fullName(s))}</div>
+            <div class="text-sm text-slate-500">ชั้น ${esc(s.grade)}/${esc(s.room)} · เลขที่ ${esc(s.number || '-')} · เลขประจำตัว ${esc(s.student_code || '-')}</div>
+            <div class="text-sm text-slate-500">${termLabel(r.term)}${r.homeroom ? ' · ครูประจำชั้น ' + esc(r.homeroom.teacher) : ''}</div></div>
+          ${r.provisional ? '<span class="badge bg-amber-100 text-amber-700 !text-sm !px-3 !py-1">ผลระหว่างภาค (ยังไม่ประกาศผลอย่างเป็นทางการ)</span>' : '<span class="badge bg-emerald-100 text-emerald-700 !text-sm !px-3 !py-1">ประกาศผลแล้ว</span>'}</div>
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          ${card('ผลการเรียนเฉลี่ย (GPA)', r.grade_hidden ? '—' : gpaTxt, r.grade_hidden ? 'แสดงเมื่อประกาศผล' : `หน่วยกิตที่ได้ ${fmtN(r.credits_earned, 1)}/${fmtN(r.credits, 1)}`, 'text-brand-700')}
+          ${card('จำนวนรายวิชา', n, 'ภาคเรียนนี้')}
+          ${card('เวลามาเรียน', att && att.total ? fmtN(att.pct) + '%' : '-', att && att.total ? `มา ${att.present} จาก ${att.total} วัน` : 'ยังไม่มีข้อมูล', att && att.pct < 80 ? 'text-rose-600' : '')}
+          ${card('งานที่ยังไม่มีคะแนน', missing, 'ช่องคะแนนที่ยังว่าง', missing ? 'text-amber-600' : 'text-emerald-600')}</div>
+
+        <section class="space-y-3"><h2 class="font-semibold">ผลการเรียนรายวิชา</h2>
+          ${r.subjects.map((x, i) => {
+            const its = x.items || [], g = x.final_grade, lowAtt = x.att && x.att.total && x.att.pct < 80;
+            return `<details class="card overflow-hidden group" ${i === 0 ? 'open' : ''}>
+              <summary class="list-none cursor-pointer p-4 flex items-center gap-3 hover:bg-slate-50">
+                <div class="flex-1 min-w-0"><div class="font-medium truncate">${esc(x.code)} ${esc(x.name)}</div>
+                  <div class="text-xs text-slate-500">${esc(x.type)} · ${fmtN(x.credit, 1)} หน่วยกิต · ${esc(x.teacher || '')}</div></div>
+                <div class="text-right"><div class="text-xs text-slate-400">คะแนนรวม</div><div class="font-semibold tabular-nums">${fmtN(x.total)}</div></div>
+                <div class="w-14 text-center">${r.grade_hidden ? '<span class="text-xs text-slate-400">รอประกาศ</span>' : gradeBadge(g)}</div>
+                <span class="text-slate-400 group-open:rotate-180 transition">▾</span></summary>
+              <div class="px-4 pb-4 border-t border-slate-100">
+                ${lowAtt ? `<div class="mt-3 rounded-xl bg-rose-50 text-rose-700 text-sm px-3 py-2">เวลาเรียนรายวิชานี้ ${fmtN(x.att.pct)}% ต่ำกว่าเกณฑ์ 80%</div>` : ''}
+                ${x.remedial && x.remedial.to ? `<div class="mt-3 rounded-xl bg-emerald-50 text-emerald-700 text-sm px-3 py-2">แก้ไขผลการเรียนจาก ${esc(x.remedial.from)} เป็น ${esc(x.remedial.to)} (${esc(x.remedial.method || '')})</div>` : ''}
+                <div class="overflow-x-auto mt-3"><table class="tbl"><thead><tr><th>รายการคะแนน / ตัวชี้วัด</th><th class="text-center">ประเภท</th><th class="text-center">คะแนนเต็ม</th><th class="text-center">ได้</th></tr></thead><tbody>
+                  ${its.map(it => { const v = x.scores ? x.scores[it.item_id] : undefined;
+                    return `<tr><td>${esc(it.name)}${it.indicator ? `<div class="text-xs text-slate-400">${esc(it.indicator)}</div>` : ''}</td>
+                      <td class="text-center text-xs">${it.category === 'FINAL' ? 'สอบปลายภาค' : 'คะแนนเก็บ'}</td><td class="text-center">${fmtN(it.max_score)}</td>
+                      <td class="text-center font-semibold">${v != null ? fmtN(v) : '<span class="badge bg-amber-100 text-amber-700">ยังไม่มีคะแนน</span>'}</td></tr>`; }).join('') || '<tr><td colspan="4" class="text-center text-slate-400">ครูยังไม่ได้สร้างรายการคะแนน</td></tr>'}
+                </tbody></table></div>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3 text-sm">
+                  <div class="rounded-xl bg-slate-50 p-2 text-center"><div class="text-xs text-slate-500">คะแนนเก็บ (${esc(x.ratio_collect)})</div><b>${fmtN(x.collect_score)}</b></div>
+                  <div class="rounded-xl bg-slate-50 p-2 text-center"><div class="text-xs text-slate-500">คะแนนสอบ (${esc(x.ratio_exam)})</div><b>${fmtN(x.exam_score)}</b></div>
+                  <div class="rounded-xl bg-slate-50 p-2 text-center"><div class="text-xs text-slate-500">คุณลักษณะฯ</div><b>${x.char_score !== '' ? LEVEL_TEXT[x.char_score] : '-'}</b></div>
+                  <div class="rounded-xl bg-slate-50 p-2 text-center"><div class="text-xs text-slate-500">อ่าน คิดวิเคราะห์ฯ</div><b>${x.rtw_score !== '' ? LEVEL_TEXT[x.rtw_score] : '-'}</b></div></div>
+                ${x.att && x.att.total ? `<div class="text-xs text-slate-500 mt-2">เวลาเรียนรายวิชา: มา ${x.att.present}/${x.att.total} คาบ (${fmtN(x.att.pct)}%)</div>` : ''}
+              </div></details>`; }).join('') || `<div class="card">${emptyState('ยังไม่มีข้อมูลผลการเรียนในภาคเรียนนี้')}</div>`}
+        </section>
+
+        <div class="grid md:grid-cols-2 gap-4">
+          <div class="card p-4"><div class="font-semibold mb-3">ผลการประเมินภาพรวม</div>
+            <div class="space-y-2 text-sm">
+              <div class="flex justify-between"><span>คุณลักษณะอันพึงประสงค์</span><b>${r.char_level !== '' ? LEVEL_TEXT[r.char_level] : '-'}</b></div>
+              <div class="flex justify-between"><span>การอ่าน คิดวิเคราะห์และเขียน</span><b>${r.rtw_level !== '' ? LEVEL_TEXT[r.rtw_level] : '-'}</b></div>
+              ${r.health && r.health.bmi ? `<div class="flex justify-between"><span>น้ำหนัก / ส่วนสูง</span><b>${fmtN(r.health.weight)} กก. / ${fmtN(r.health.height)} ซม.</b></div>` : ''}</div></div>
+          <div class="card p-4"><div class="font-semibold mb-3">กิจกรรมพัฒนาผู้เรียน</div>
+            <div class="space-y-2 text-sm">${Object.keys(r.activities).map(a => `<div class="flex justify-between gap-3"><span>${esc(a)}</span>
+              <span class="badge ${r.activities[a] === 'ผ' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}">${r.activities[a] === 'ผ' ? 'ผ่าน' : 'ไม่ผ่าน'}</span></div>`).join('')}</div></div></div>
+        ${r.comment ? `<div class="card p-4"><div class="font-semibold mb-2">ความคิดเห็นของครูประจำชั้น</div><p class="text-sm text-slate-700 whitespace-pre-wrap">${esc(r.comment)}</p></div>` : ''}
+        <p class="text-center text-xs text-slate-400 pb-6">หากข้อมูลไม่ถูกต้อง กรุณาติดต่อครูประจำวิชาหรืองานทะเบียนวัดผลของโรงเรียน</p>
+      </main></div>`;
+    $('#pBack').onclick = () => renderLogin('student');
+  }
+};
+
+MODS.Portal = true;   /* บรรทัดนี้ต้องอยู่ท้ายไฟล์เสมอ — ใช้ตรวจว่าวางโค้ดไฟล์นี้ครบ */
+</script>

@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ระบบงานทะเบียนและวัดผล</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: { extend: {
+        fontFamily: { sans: ['Sarabun', 'ui-sans-serif', 'system-ui', 'sans-serif'] },
+        colors: { brand: { 50:'#eef2ff',100:'#e0e7ff',200:'#c7d2fe',300:'#a5b4fc',400:'#818cf8',500:'#6366f1',600:'#4f46e5',700:'#4338ca',800:'#3730a3',900:'#312e81' } }
+      } }
+    };
+  </script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <?!= include('Styles'); ?>
+</head>
+<body class="bg-slate-50 text-slate-800 font-sans antialiased">
+  <div id="app">
+    <div class="min-h-screen flex items-center justify-center">
+      <div class="flex flex-col items-center gap-3 text-slate-500">
+        <div class="spinner"></div><div>กำลังโหลดระบบ...</div>
+      </div>
+    </div>
+  </div>
+  <div id="printArea"></div>
+  <div id="toastWrap" class="fixed z-[90] bottom-4 right-4 left-4 sm:left-auto flex flex-col gap-2 items-end pointer-events-none"></div>
+  <div id="loadingMask" class="hidden fixed inset-0 z-[80] bg-white/50 backdrop-blur-[1px] flex items-center justify-center">
+    <div class="bg-white shadow-xl rounded-2xl px-6 py-4 flex items-center gap-3 border border-slate-100"><div class="spinner"></div><span id="loadingText">กำลังประมวลผล...</span></div>
+  </div>
+
+  <?!= include('JS_Core'); ?>
+  <?!= include('JS_Print'); ?>
+  <?!= include('JS_Admin'); ?>
+  <?!= include('JS_Teacher'); ?>
+  <?!= include('JS_Portal'); ?>
+</body>
+</html>

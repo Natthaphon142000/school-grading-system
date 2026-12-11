@@ -1,0 +1,574 @@
+<script>
+/* =====================================================================
+ * JS_Teacher — ครูผู้สอน / ครูประจำชั้น
+ * ===================================================================== */
+
+/* หัวคอลัมน์ไฟล์ส่งออกน้ำหนักส่วนสูงสำหรับ DMC — ตรวจสอบกับเทมเพลต DMC ปีปัจจุบันก่อนใช้จริง แล้วแก้ไขที่นี่ได้ */
+const DMC_HEALTH_HEADERS = ['เลขประจำตัวประชาชน', 'เลขประจำตัวนักเรียน', 'ชั้น', 'ห้อง', 'เลขที่', 'เพศ', 'คำนำหน้าชื่อ', 'ชื่อ', 'นามสกุล', 'วันเกิด', 'น้ำหนัก', 'ส่วนสูง', 'วันที่ชั่งน้ำหนักวัดส่วนสูง'];
+/** 1 แถวของไฟล์ส่งออก — ลำดับต้องตรงกับ DMC_HEALTH_HEADERS (ใช้ทั้งหน้าครูประจำชั้นและหน้าแอดมิน) */
+function dmcHealthRow(s, weight, height, dateISO) {
+  return [s.citizen_id, s.student_code, s.grade, s.room, s.number, s.gender === 'ชาย' ? 'ช' : s.gender === 'หญิง' ? 'ญ' : s.gender,
+    s.prefix, s.first_name, s.last_name, s.birth_date, weight, height, dateISO ? normDate(dateISO) : ''];
+}
+/* เกณฑ์ BMI ตามอายุ (ประมาณจาก WHO 2007: -2SD, +1SD, +2SD) ใช้แสดงผลเบื้องต้นเท่านั้น */
+const BMI_REF = {
+  'ชาย': { 5: [13.0, 16.6, 18.3], 6: [13.0, 16.8, 18.5], 7: [13.1, 17.0, 19.0], 8: [13.3, 17.4, 19.7], 9: [13.5, 17.9, 20.5], 10: [13.7, 18.5, 21.4], 11: [14.1, 19.2, 22.5], 12: [14.5, 19.9, 23.6], 13: [14.9, 20.8, 24.8], 14: [15.5, 21.8, 25.9], 15: [16.0, 22.7, 27.0], 16: [16.5, 23.5, 27.9], 17: [16.9, 24.3, 28.6], 18: [17.3, 24.9, 29.2] },
+  'หญิง': { 5: [12.7, 16.9, 18.9], 6: [12.7, 17.0, 19.2], 7: [12.7, 17.3, 19.8], 8: [12.9, 17.7, 20.6], 9: [13.1, 18.3, 21.5], 10: [13.5, 19.0, 22.6], 11: [13.9, 19.9, 23.7], 12: [14.4, 20.8, 25.0], 13: [14.9, 21.8, 26.2], 14: [15.4, 22.7, 27.3], 15: [15.9, 23.5, 28.2], 16: [16.2, 24.1, 28.9], 17: [16.4, 24.5, 29.3], 18: [16.4, 24.8, 29.5] }
+};
+function bmiStatus(gender, birth, bmi, atISO) {
+  if (!bmi) return '';
+  const am = ageMonths(birth, atISO), ref = BMI_REF[gender];
+  if (am == null || !ref) return '';
+  const y = Math.max(5, Math.min(18, am / 12)), lo = Math.floor(y), hi = Math.min(18, lo + 1), f = y - lo;
+  const c = ref[lo].map((v, i) => v + (ref[hi][i] - v) * f);
+  return bmi < c[0] ? 'ผอม' : bmi > c[2] ? 'อ้วน' : bmi > c[1] ? 'น้ำหนักเกิน' : 'สมส่วน';
+}
+const STATUS_COLOR = { 'ผอม': 'bg-sky-100 text-sky-700', 'สมส่วน': 'bg-emerald-100 text-emerald-700', 'น้ำหนักเกิน': 'bg-amber-100 text-amber-700', 'อ้วน': 'bg-rose-100 text-rose-700' };
+
+/* ---------------------------- งานของฉัน ---------------------------- */
+VIEWS.t_home = async (el) => {
+  const term = curTerm();
+  setTitle('งานของฉัน · ' + termLabel(term));
+  const w = await api('myWork', { term_id: S.termId });
+  const locked = term && (term.locked === 'TRUE' || term.status === 'CLOSED');
+  const todo = w.assignments.filter(a => a.progress.score_pct < 100 || !a.progress.has_final || a.progress.eval_pct < 100).length;
+  el.innerHTML = `<div class="space-y-6 fade-in">
+    <div class="rounded-2xl bg-gradient-to-r from-brand-600 to-indigo-500 text-white p-5 sm:p-6 flex flex-wrap items-center gap-4">
+      <div class="flex-1 min-w-[220px]"><div class="text-brand-100 text-sm">สวัสดี</div><div class="text-xl sm:text-2xl font-bold">${esc(S.user.name)}</div>
+        <div class="text-sm text-brand-100 mt-1">${w.assignments.length} รายวิชาที่สอน · ${w.homerooms.length} ห้องประจำชั้น${todo ? ` · <b class="text-white">${todo} รายวิชายังกรอกไม่ครบ</b>` : ''}</div></div>
+      ${locked ? `<div class="rounded-xl bg-white/15 px-4 py-2 text-sm flex items-center gap-2">${icon('lock', 'w-4 h-4')}ภาคเรียนนี้ถูกล็อกแล้ว (ดูได้อย่างเดียว)</div>` : ''}
+      <button class="btn !bg-white !text-brand-700 hover:!bg-brand-50" data-go="t_att">${icon('check', 'w-4 h-4')}เช็กชื่อวันนี้</button></div>
+
+    <section><h2 class="font-semibold text-slate-700 mb-3">รายวิชาที่สอน</h2>
+      <div class="grid sm:grid-cols-2 xl:grid-cols-3 gap-4">
+      ${w.assignments.map(a => `<div class="card p-4 flex flex-col gap-3 hover:shadow-md transition">
+        <div class="flex items-start gap-3"><div class="w-11 h-11 rounded-xl bg-brand-50 text-brand-700 grid place-items-center font-bold text-sm shrink-0">${esc(a.grade)}<br></div>
+          <div class="min-w-0 flex-1"><div class="font-semibold truncate">${esc(a.subject.code)} ${esc(a.subject.name)}</div>
+          <div class="text-xs text-slate-500">ห้อง ${esc(a.grade)}/${esc(a.room)} · ${a.progress.students} คน · เก็บ:สอบ ${esc(a.subject.ratio_collect)}:${esc(a.subject.ratio_exam)}</div></div></div>
+        <div class="space-y-1.5 text-xs"><div class="flex justify-between text-slate-500"><span>กรอกคะแนน</span>${!a.progress.items ? '<span class="text-rose-500">ยังไม่สร้างช่องคะแนน</span>' : !a.progress.has_final ? '<span class="text-amber-600">ยังไม่มีช่องสอบปลายภาค</span>' : ''}</div>${progressBar(a.progress.score_pct)}
+          <div class="text-slate-500">ประเมินคุณลักษณะ/อ่านคิดฯ</div>${progressBar(a.progress.eval_pct)}</div>
+        <div class="grid grid-cols-4 gap-1.5 mt-auto">
+          <button class="btn btn-sm col-span-2" data-go="t_grade" data-id="${a.assign_id}">${icon('edit', 'w-4 h-4')}คะแนน</button>
+          <button class="btn-outline btn-sm" data-go="t_eval" data-id="${a.assign_id}" title="ประเมินคุณลักษณะ/อ่านคิดฯ">${icon('star', 'w-4 h-4')}</button>
+          <button class="btn-outline btn-sm" data-pp5="${a.assign_id}" title="พิมพ์ ปพ.5">${icon('print', 'w-4 h-4')}</button>
+        </div></div>`).join('') || `<div class="card sm:col-span-2 xl:col-span-3">${emptyState('ยังไม่มีรายวิชาที่ได้รับมอบหมายในภาคเรียนนี้', 'ติดต่อนายทะเบียนเพื่อมอบหมายงานสอน')}</div>`}
+      </div></section>
+
+    ${w.homerooms.length ? `<section><h2 class="font-semibold text-slate-700 mb-3">ห้องประจำชั้น</h2>
+      <div class="grid sm:grid-cols-2 xl:grid-cols-3 gap-4">${w.homerooms.map(h => `<div class="card p-4 space-y-3">
+        <div class="flex items-center gap-3"><div class="w-11 h-11 rounded-xl bg-emerald-50 text-emerald-700 grid place-items-center font-bold">${esc(h.room)}</div>
+          <div><div class="font-semibold">ชั้น ${esc(h.grade)}/${esc(h.room)}</div><div class="text-xs text-slate-500">${esc(h.teacher_name)}${h.teacher2_name ? ', ' + esc(h.teacher2_name) : ''}</div></div></div>
+        <div class="grid grid-cols-2 gap-2">
+          <button class="btn-outline btn-sm" data-go="t_att" data-src="HR:${h.hr_id}">${icon('check', 'w-4 h-4')}เช็กชื่อรายวัน</button>
+          <button class="btn-outline btn-sm" data-go="t_health" data-id="${h.hr_id}">${icon('heart', 'w-4 h-4')}น้ำหนัก/ส่วนสูง</button>
+          <button class="btn-outline btn-sm" data-go="t_act" data-id="${h.hr_id}">${icon('star', 'w-4 h-4')}กิจกรรมพัฒนาฯ</button>
+          <button class="btn-outline btn-sm" data-go="t_comment" data-id="${h.hr_id}">${icon('edit', 'w-4 h-4')}ความคิดเห็นครู</button>
+          <button class="btn btn-sm col-span-2" data-pp6="${h.hr_id}">${icon('print', 'w-4 h-4')}พิมพ์ ปพ.6</button></div></div>`).join('')}</div></section>` : ''}
+  </div>`;
+  on(el, 'click', '[data-go]', (e, b) => go(b.dataset.go, { id: b.dataset.id, src: b.dataset.src }));
+  on(el, 'click', '[data-pp5]', (e, b) => printPP5(b.dataset.pp5));
+  on(el, 'click', '[data-pp6]', (e, b) => printPP6(b.dataset.pp6));
+};
+
+/* ---------------------------- สมุดบันทึกคะแนน ---------------------------- */
+let GB = null;
+VIEWS.t_grade = async (el, p) => {
+  const d = await api('getGradebook', { assign_id: p.id });
+  GB = { d, dirty: new Set(), el };
+  S.guard = async () => !GB || !GB.dirty.size || confirmBox(`มีคะแนน ${GB.dirty.size} คนที่ยังไม่บันทึก ต้องการออกจากหน้านี้โดยไม่บันทึก?`, { danger: true, ok: 'ออกโดยไม่บันทึก' });
+  renderGradebook();
+};
+function gbOrdered() { const it = GB.d.items; return [...it.filter(i => i.category !== 'FINAL'), ...it.filter(i => i.category === 'FINAL')]; }
+function gbRatio() { const s = GB.d.subject; return { rc: s.ratio_collect === '' ? 70 : +s.ratio_collect, re: s.ratio_exam === '' ? 30 : +s.ratio_exam }; }
+function renderGradebook() {
+  const { d } = GB, el = GB.el, s = d.subject, { rc, re } = gbRatio(), items = gbOrdered();
+  const ci = items.filter(i => i.category !== 'FINAL'), fi = items.filter(i => i.category === 'FINAL');
+  const sumC = ci.reduce((a, i) => a + +i.max_score, 0), sumF = fi.reduce((a, i) => a + +i.max_score, 0);
+  setTitle(`สมุดคะแนน ${s.code} ${s.name}`);
+  const lowAtt = d.students.filter(st => st.att && st.att.total && st.att.pct < d.pass && !(st.g && st.g.special === 'มส')).length;
+  el.innerHTML = `<div class="space-y-4 fade-in">
+    <div class="card p-4 flex flex-wrap items-center gap-3">
+      <button class="btn-ghost !p-2" data-back>${icon('home', 'w-4 h-4')}</button>
+      <div class="flex-1 min-w-[220px]"><div class="font-semibold">${esc(s.code)} ${esc(s.name)} <span class="text-slate-400 font-normal">· ${esc(d.assign.grade)}/${esc(d.assign.room)}</span></div>
+        <div class="flex flex-wrap gap-1.5 mt-1">
+          <span class="badge bg-brand-100 text-brand-700">เก็บ ${rc} : สอบ ${re}</span>
+          <span class="badge bg-slate-100 text-slate-600">${termLabel(d.term)}</span>
+          <span class="badge bg-slate-100 text-slate-600">เช็กชื่อแล้ว ${d.sessions} คาบ</span>
+          ${d.locked ? `<span class="badge bg-amber-100 text-amber-700">${icon('lock', 'w-3 h-3')} ล็อกแล้ว</span>` : ''}</div></div>
+      <div class="flex flex-wrap gap-2">
+        ${!d.locked ? `<button class="btn-outline btn-sm" id="gbItems">${icon('gear', 'w-4 h-4')}จัดการช่องคะแนน</button>` : ''}
+        ${!d.locked && lowAtt ? `<button class="btn-outline btn-sm !text-amber-700 !border-amber-300" id="gbMs">${icon('alert', 'w-4 h-4')}ตั้ง มส. (${lowAtt})</button>` : ''}
+        <button class="btn-outline btn-sm" data-go-eval>${icon('star', 'w-4 h-4')}ประเมินฯ</button>
+        <button class="btn-outline btn-sm" id="gbXls">${icon('download', 'w-4 h-4')}Excel</button>
+        <button class="btn-outline btn-sm" id="gbPP5">${icon('print', 'w-4 h-4')}ปพ.5</button>
+        ${!d.locked ? `<button class="btn btn-sm" id="gbSave">${icon('check', 'w-4 h-4')}บันทึก <span id="gbDirtyN" class="hidden rounded-full bg-white/25 px-1.5"></span></button>` : ''}</div></div>
+    ${!items.length ? `<div class="card p-6 text-center"><div class="text-slate-600 mb-3">ยังไม่มีช่องเก็บคะแนน — สร้างช่องคะแนนตามตัวชี้วัด/หน่วยการเรียนรู้ได้เอง ระบบจะแปลงเป็นคะแนนตามสัดส่วน ${rc}:${re} ให้อัตโนมัติ</div>
+      ${!d.locked ? `<button class="btn" id="gbItems2">${icon('plus', 'w-4 h-4')}สร้างช่องคะแนน</button>` : ''}</div>` : `
+    ${!fi.length ? `<div class="rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-sm px-4 py-2">ยังไม่มีช่อง "สอบปลายภาค" — คะแนนรวมขณะนี้คิดจากคะแนนเก็บ ${rc} คะแนนเท่านั้น</div>` : ''}
+    <div class="card overflow-hidden"><div class="overflow-auto max-h-[72vh]"><table class="gb text-sm min-w-full">
+      <thead><tr>
+        <th class="stick1" rowspan="2" style="min-width:44px">ที่</th><th class="stick2 text-left" rowspan="2" style="min-width:200px">ชื่อ - นามสกุล</th>
+        ${ci.length ? `<th colspan="${ci.length}" class="!bg-brand-50 text-brand-700">คะแนนเก็บ (ดิบ ${fmtN(sumC)} → ${rc})</th>` : ''}
+        ${fi.length ? `<th colspan="${fi.length}" class="!bg-violet-50 text-violet-700">สอบปลายภาค (ดิบ ${fmtN(sumF)} → ${re})</th>` : ''}
+        <th rowspan="2">เก็บ<br>${rc}</th><th rowspan="2">สอบ<br>${re}</th><th rowspan="2">รวม<br>100</th><th rowspan="2">เกรด</th>
+        <th rowspan="2">ร / มส</th><th rowspan="2">ผลแก้ไข</th><th rowspan="2">เวลา<br>เรียน</th></tr>
+      <tr>${items.map(i => `<th title="${esc(i.indicator)}" class="font-normal"><div class="max-w-[90px] truncate">${esc(i.name)}</div><div class="text-[10px] text-slate-400">${esc(i.indicator || '')} (${fmtN(i.max_score)})</div></th>`).join('')}</tr></thead>
+      <tbody id="gbBody">${d.students.map((st, ix) => gbRow(st, ix, items)).join('')}</tbody></table></div></div>
+    <div class="text-xs text-slate-500">กด Enter / ↑ ↓ เพื่อเลื่อนช่อง · ช่องว่าง = ยังไม่กรอก · แถวที่แก้ไขแล้วยังไม่บันทึกจะมีแถบสีส้ม · คะแนนดิบทุกช่องถูกแปลงตามสัดส่วนอัตโนมัติ (เช่น เก็บ = ผลรวมคะแนนเก็บ ÷ คะแนนเต็มรวม × ${rc})</div>`}
+  </div>`;
+  $$('#gbBody tr').forEach(gbRecalc);
+  const body = $('#gbBody');
+  if (body) {
+    on(body, 'input', 'input.sc', (e, i) => { GB.dirty.add(i.closest('tr').dataset.sid); gbRecalc(i.closest('tr')); gbDirtyBadge(); });
+    on(body, 'change', 'select.sp', (e, s) => { GB.dirty.add(s.closest('tr').dataset.sid); gbRecalc(s.closest('tr')); gbDirtyBadge(); });
+    on(body, 'keydown', 'input.sc', (e, i) => {
+      const dir = e.key === 'Enter' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0; if (!dir) return;
+      e.preventDefault();
+      let tr = i.closest('tr'); do { tr = dir > 0 ? tr.nextElementSibling : tr.previousElementSibling; } while (tr && !tr.querySelector(`input[data-iid="${i.dataset.iid}"]:not([disabled])`));
+      if (tr) { const n = tr.querySelector(`input[data-iid="${i.dataset.iid}"]`); n.focus(); n.select(); }
+    });
+    on(body, 'focusin', 'input.sc', (e, i) => i.select());
+    on(body, 'click', '[data-rem]', (e, b) => remedialModal(b.dataset.rem));
+  }
+  $('[data-back]', el).onclick = () => go('t_home');
+  $('[data-go-eval]', el).onclick = () => go('t_eval', { id: d.assign.assign_id });
+  if ($('#gbItems')) $('#gbItems').onclick = itemsManager;
+  if ($('#gbItems2')) $('#gbItems2').onclick = itemsManager;
+  if ($('#gbSave')) $('#gbSave').onclick = gbSave;
+  if ($('#gbMs')) $('#gbMs').onclick = gbAutoMs;
+  $('#gbPP5').onclick = () => printPP5(d.assign.assign_id);
+  $('#gbXls').onclick = () => {
+    exportXlsx([['เลขที่', 'เลขประจำตัว', 'ชื่อ-นามสกุล', ...items.map(i => `${i.name} (${fmtN(i.max_score)})`), `เก็บ (${rc})`, `สอบ (${re})`, 'รวม', 'ผลการเรียน', 'ผลแก้ไข', 'เวลาเรียน %'],
+      ...d.students.map(st => { const g = st.g || { scores: {} }; return [st.number, st.student_code, fullName(st), ...items.map(i => g.scores && g.scores[i.item_id] != null ? g.scores[i.item_id] : ''),
+        g.collect_score, g.exam_score, g.total, g.grade, g.remedial && g.remedial.to ? g.remedial.to : '', st.att && st.att.total ? st.att.pct : '']; })],
+      `คะแนน_${s.code}_${d.assign.grade}-${d.assign.room}.xlsx`, s.code);
+  };
+}
+function gbRow(st, ix, items) {
+  const g = st.g || {}, sc = g.scores || {}, dis = GB.d.locked ? 'disabled' : '';
+  const moved = !ACTIVE_STATUSES.includes(st.status);
+  return `<tr data-sid="${st.citizen_id}" class="${moved ? 'opacity-60' : ''}">
+    <td class="stick1 text-center text-slate-500">${esc(st.number || ix + 1)}</td>
+    <td class="stick2">${studentCell(st)}</td>
+    ${items.map(i => `<td class="text-center"><input class="sc" inputmode="decimal" data-iid="${i.item_id}" data-max="${i.max_score}" value="${sc[i.item_id] != null ? esc(sc[i.item_id]) : ''}" ${dis}></td>`).join('')}
+    <td class="text-center tabular-nums c-col"></td><td class="text-center tabular-nums c-exam"></td><td class="text-center tabular-nums font-semibold c-total"></td><td class="text-center c-grade"></td>
+    <td class="text-center"><select class="sp border border-slate-200 rounded-lg px-1 py-1 text-xs" ${dis}><option value=""></option><option ${g.special === 'ร' ? 'selected' : ''}>ร</option><option ${g.special === 'มส' ? 'selected' : ''}>มส</option></select></td>
+    <td class="text-center c-final"></td><td class="text-center text-xs c-att"></td></tr>`;
+}
+function gbRecalc(tr) {
+  const sid = tr.dataset.sid, st = GB.d.students.find(x => x.citizen_id === sid), { rc, re } = gbRatio(), sc = {};
+  let bad = false;
+  $$('input.sc', tr).forEach(i => {
+    const v = i.value.trim(), max = +i.dataset.max;
+    const ok = v === '' || (!isNaN(v) && +v >= 0 && +v <= max);
+    i.classList.toggle('bad', !ok); if (!ok) bad = true;
+    if (v !== '' && ok) sc[i.dataset.iid] = +v;
+  });
+  const sp = $('select.sp', tr).value;
+  const c = calcRow(GB.d.items, sc, rc, re, sp);
+  $('.c-col', tr).textContent = fmtN(c.collect); $('.c-exam', tr).textContent = fmtN(c.exam); $('.c-total', tr).textContent = fmtN(c.total);
+  $('.c-grade', tr).innerHTML = bad ? '<span class="text-rose-500 text-xs">ผิดพลาด</span>' : gradeBadge(c.grade);
+  const g = st.g || {}, rem = g.remedial, saved = g.grade;
+  const canRem = !GB.dirty.has(sid) && ['0', 'ร', 'มส'].includes(saved) && GB.d.remedial_open;
+  $('.c-final', tr).innerHTML = rem && rem.to !== undefined && rem.to !== '' ? `<button class="badge bg-emerald-100 text-emerald-700" data-rem="${sid}">${esc(rem.to)}</button>`
+    : canRem ? `<button class="btn-ghost !text-xs !py-0.5 !text-amber-700" data-rem="${sid}">แก้ไข</button>` : '';
+  const a = st.att;
+  $('.c-att', tr).innerHTML = a && a.total ? `<span class="${a.pct < GB.d.pass ? 'text-rose-600 font-semibold' : 'text-slate-500'}" title="มา ${a.present}/${a.total} คาบ">${fmtN(a.pct, 0)}%${a.pct < GB.d.pass ? ' ⚠' : ''}</span>` : '<span class="text-slate-300">-</span>';
+  tr.classList.toggle('dirty', GB.dirty.has(sid));
+}
+function gbDirtyBadge() { const b = $('#gbDirtyN'); if (!b) return; b.textContent = GB.dirty.size; b.classList.toggle('hidden', !GB.dirty.size); }
+function gbAutoMs() {
+  let n = 0;
+  $$('#gbBody tr').forEach(tr => {
+    const st = GB.d.students.find(x => x.citizen_id === tr.dataset.sid);
+    if (st.att && st.att.total && st.att.pct < GB.d.pass) { const s = $('select.sp', tr); if (s.value !== 'มส') { s.value = 'มส'; GB.dirty.add(st.citizen_id); gbRecalc(tr); n++; } }
+  });
+  gbDirtyBadge(); toast(`ตั้ง มส. ให้ ${n} คนที่เวลาเรียนต่ำกว่า ${GB.d.pass}% (กด "บันทึก" เพื่อยืนยัน)`, 'warn');
+}
+async function gbSave() {
+  if (!GB.dirty.size) return toast('ไม่มีข้อมูลที่เปลี่ยนแปลง', 'info');
+  if ($$('#gbBody input.sc.bad').length) return toast('มีคะแนนที่ไม่ถูกต้อง (เกินคะแนนเต็มหรือไม่ใช่ตัวเลข) กรุณาแก้ไขช่องสีแดง', 'err');
+  const rows = [...GB.dirty].map(sid => {
+    const tr = $(`#gbBody tr[data-sid="${sid}"]`), scores = {};
+    $$('input.sc', tr).forEach(i => scores[i.dataset.iid] = i.value.trim());
+    return { citizen_id: sid, scores, special: $('select.sp', tr).value };
+  });
+  const res = await run(() => api('saveScores', { assign_id: GB.d.assign.assign_id, rows }), 'กำลังบันทึกคะแนน...');
+  res.forEach(r => { const st = GB.d.students.find(x => x.citizen_id === r.citizen_id); if (st) st.g = r.g; });
+  GB.dirty.clear(); $$('#gbBody tr').forEach(gbRecalc); gbDirtyBadge();
+  toast(`บันทึกคะแนน ${res.length} คนเรียบร้อย`);
+}
+function itemsManager() {
+  if (GB.dirty.size) return toast('กรุณาบันทึกคะแนนก่อนแก้ไขช่องคะแนน', 'warn');
+  const { rc, re } = gbRatio();
+  let list = gbOrdered().map(i => Object.assign({}, i));
+  const m = modal({ title: 'จัดการช่องคะแนน (ตัวชี้วัด / หน่วยการเรียนรู้)', size: 'max-w-3xl', body: '<div id="imBody"></div>',
+    footer: `<button class="btn-outline" data-close>ยกเลิก</button><button class="btn" id="imSave">บันทึกช่องคะแนน</button>` });
+  const draw = () => {
+    const sumC = list.filter(i => i.category !== 'FINAL').reduce((a, i) => a + (+i.max_score || 0), 0), sumF = list.filter(i => i.category === 'FINAL').reduce((a, i) => a + (+i.max_score || 0), 0);
+    $('#imBody').innerHTML = `
+      <div class="rounded-xl bg-brand-50 text-brand-800 text-sm p-3 mb-3">สัดส่วนวิชานี้ (ตั้งโดยนายทะเบียน) <b>เก็บ ${rc} : สอบ ${re}</b><br>
+        คะแนนเต็มรวมช่องเก็บ <b>${fmtN(sumC)}</b> → แปลงเป็น ${rc} คะแนน · ช่องสอบปลายภาค <b>${fmtN(sumF)}</b> → แปลงเป็น ${re} คะแนน</div>
+      <div class="space-y-2" id="imList">${list.map((it, i) => `<div class="grid grid-cols-12 gap-2 items-center rounded-xl border border-slate-200 p-2" data-i="${i}">
+        <div class="col-span-12 sm:col-span-4"><input class="input !py-1.5" data-f="name" value="${esc(it.name)}" placeholder="ชื่อช่อง เช่น หน่วยที่ 1 / งานชิ้นที่ 1"></div>
+        <div class="col-span-5 sm:col-span-3"><input class="input !py-1.5" data-f="indicator" value="${esc(it.indicator || '')}" placeholder="รหัสตัวชี้วัด"></div>
+        <div class="col-span-4 sm:col-span-2"><select class="input !py-1.5" data-f="category">${opts([{ v: 'COLLECT', t: 'เก็บ' }, { v: 'FINAL', t: 'สอบปลายภาค' }], it.category)}</select></div>
+        <div class="col-span-3 sm:col-span-1"><input type="number" min="0" class="input !py-1.5 !px-2 text-center" data-f="max_score" value="${esc(it.max_score)}" title="คะแนนเต็ม"></div>
+        <div class="col-span-12 sm:col-span-2 flex justify-end gap-1"><button class="btn-ghost !p-1" data-mv="-1">↑</button><button class="btn-ghost !p-1" data-mv="1">↓</button><button class="btn-ghost !p-1 !text-rose-600" data-rm>${icon('trash', 'w-4 h-4')}</button></div></div>`).join('') || '<div class="text-center text-slate-400 py-6">ยังไม่มีช่องคะแนน</div>'}</div>
+      <div class="flex flex-wrap gap-2 mt-3"><button class="btn-outline btn-sm" data-add="COLLECT">${icon('plus', 'w-4 h-4')}เพิ่มช่องคะแนนเก็บ</button><button class="btn-outline btn-sm" data-add="FINAL">${icon('plus', 'w-4 h-4')}เพิ่มช่องสอบปลายภาค</button></div>
+      <p class="text-xs text-slate-500 mt-3">การลบช่องคะแนนจะลบคะแนนที่บันทึกในช่องนั้นด้วย · เปลี่ยนคะแนนเต็มแล้วระบบจะคำนวณผลใหม่ทั้งห้อง</p>`;
+  };
+  const body = m.body;
+  on(body, 'input', '[data-f]', (e, f) => { list[+f.closest('[data-i]').dataset.i][f.dataset.f] = f.value; if (f.dataset.f === 'max_score' || f.dataset.f === 'category') draw(); });
+  on(body, 'click', '[data-add]', (e, b) => { const n = list.filter(i => i.category === b.dataset.add).length + 1;
+    list.push({ name: b.dataset.add === 'FINAL' ? 'สอบปลายภาค' : `หน่วยที่ ${n}`, indicator: '', category: b.dataset.add, max_score: b.dataset.add === 'FINAL' ? re : 10 }); draw(); });
+  on(body, 'click', '[data-rm]', async (e, b) => { const i = +b.closest('[data-i]').dataset.i; if (list[i].item_id && !(await confirmBox(`ลบช่อง "${list[i].name}" และคะแนนในช่องนี้?`, { danger: true, ok: 'ลบ' }))) return; list.splice(i, 1); draw(); });
+  on(body, 'click', '[data-mv]', (e, b) => { const i = +b.closest('[data-i]').dataset.i, j = i + +b.dataset.mv; if (j < 0 || j >= list.length) return; [list[i], list[j]] = [list[j], list[i]]; draw(); });
+  $('#imSave').onclick = async () => {
+    GB.d = await run(() => api('saveScoreItems', { assign_id: GB.d.assign.assign_id, items: list }));
+    m.close(); toast('บันทึกช่องคะแนนแล้ว'); renderGradebook();
+  };
+  draw();
+}
+function remedialModal(sid) {
+  const st = GB.d.students.find(x => x.citizen_id === sid), g = st.g || {}, rem = g.remedial || {};
+  const allowed = g.grade === '0' ? ['0', '1'] : g.grade === 'ร' ? ['0', '1', '1.5', '2', '2.5', '3', '3.5', '4'] : g.grade === 'มส' ? ['มส', '0', '1'] : [];
+  const m = modal({ title: 'บันทึกการแก้ไขผลการเรียน (ซ่อมเสริม)', size: 'max-w-lg', body: `
+    <div class="mb-3">${studentCell(st)}</div>
+    <div class="grid grid-cols-2 gap-3"><div class="rounded-xl bg-slate-50 p-3 text-center"><div class="text-xs text-slate-500">ผลการเรียนเดิม</div><div class="text-2xl font-bold">${esc(g.grade)}</div></div>
+      <div><label class="label">แก้ไขเป็น</label><select class="input !text-lg" id="rTo">${opts(allowed, rem.to || '', '— ยังไม่แก้ไข —')}</select></div>
+      <div><label class="label">วิธีการ</label><select class="input" id="rMethod">${opts(['สอบแก้ตัว', 'ส่งงานเพิ่มเติม', 'เรียนซ่อมเสริม', 'เพิ่มเวลาเรียน', 'เรียนซ้ำรายวิชา'], rem.method || '')}</select></div>
+      <div><label class="label">วันที่</label><input type="date" class="input" id="rDate" value="${esc(rem.date || todayISO())}"></div>
+      <div class="col-span-2"><label class="label">หมายเหตุ</label><input class="input" id="rNote" value="${esc(rem.note || '')}"></div></div>
+    <p class="text-xs text-slate-500 mt-3">เกณฑ์: ผล 0 แก้ได้ไม่เกิน 1 · ผล ร แก้ได้ตามคะแนนจริง · ผล มส แก้ได้เป็น 0 หรือ 1</p>
+    ${(rem.history || []).length ? `<details class="mt-3 text-sm"><summary class="cursor-pointer text-slate-600">ประวัติการแก้ไข (${rem.history.length})</summary>${rem.history.map(h => `<div class="text-xs text-slate-500 mt-1">${esc(h.at)} · ${esc(h.from)} → ${esc(h.to || 'ยกเลิก')} · ${esc(h.method)} · ${esc(h.by)}</div>`).join('')}</details>` : ''}`,
+    footer: `<button class="btn-outline" data-close>ยกเลิก</button><button class="btn" id="rSave">บันทึก</button>` });
+  $('#rSave').onclick = async () => {
+    const r = await run(() => api('saveRemedial', { assign_id: GB.d.assign.assign_id, citizen_id: sid, to: $('#rTo').value, method: $('#rMethod').value, date: $('#rDate').value, note: $('#rNote').value }));
+    st.g = r.g; gbRecalc($(`#gbBody tr[data-sid="${sid}"]`)); m.close(); toast('บันทึกผลการแก้ไขแล้ว');
+  };
+}
+
+/* ---------------------------- ประเมินคุณลักษณะฯ + อ่าน คิดวิเคราะห์ เขียน ---------------------------- */
+VIEWS.t_eval = async (el, p) => {
+  const d = await api('getGradebook', { assign_id: p.id });
+  const dirty = new Set();
+  S.guard = async () => !dirty.size || confirmBox('มีผลการประเมินที่ยังไม่บันทึก ต้องการออกโดยไม่บันทึก?', { danger: true, ok: 'ออกโดยไม่บันทึก' });
+  setTitle(`ประเมินคุณลักษณะ / อ่านคิดฯ · ${d.subject.code}`);
+  const dis = d.locked ? 'disabled' : '';
+  const sel = (v, attrs) => `<select class="border border-slate-200 rounded-lg px-1 py-1 text-sm text-center w-12" ${attrs} ${dis}>${opts(['3', '2', '1', '0'], v, '')}</select>`;
+  el.innerHTML = `<div class="space-y-4 fade-in">
+    <div class="card p-4 flex flex-wrap items-center gap-3">
+      <button class="btn-ghost !p-2" id="evBack">${icon('home', 'w-4 h-4')}</button>
+      <div class="flex-1 min-w-[200px]"><div class="font-semibold">${esc(d.subject.code)} ${esc(d.subject.name)} · ${esc(d.assign.grade)}/${esc(d.assign.room)}</div><div class="text-xs text-slate-500">ระดับ 3 = ดีเยี่ยม, 2 = ดี, 1 = ผ่าน, 0 = ไม่ผ่าน · สรุปคุณลักษณะคำนวณจากค่าเฉลี่ย 8 ข้อ</div></div>
+      ${!d.locked ? `<div class="flex items-center gap-1 text-sm">เติมทั้งหมด: ${['3', '2', '1'].map(v => `<button class="chip hover:bg-brand-50" data-fill="${v}">${v}</button>`).join('')}</div>
+      <button class="btn btn-sm" id="evSave">${icon('check', 'w-4 h-4')}บันทึก</button>` : `<span class="badge bg-amber-100 text-amber-700">ล็อกแล้ว</span>`}
+      <button class="btn-outline btn-sm" id="evGrade">ไปสมุดคะแนน</button></div>
+    <div class="card overflow-hidden"><div class="overflow-auto max-h-[72vh]"><table class="gb text-sm min-w-full">
+      <thead><tr><th class="stick1">ที่</th><th class="stick2 text-left" style="min-width:190px">ชื่อ - นามสกุล</th>
+        ${CHAR_NAMES.map((n, i) => `<th class="font-normal" title="${esc(n)}"><div class="text-[11px] leading-tight w-16 whitespace-normal">${i + 1}. ${esc(n)}</div></th>`).join('')}
+        <th>สรุป<br>คุณลักษณะ</th><th class="!bg-violet-50">อ่าน คิด<br>วิเคราะห์ เขียน</th></tr></thead>
+      <tbody id="evBody">${d.students.map((st, ix) => { const g = st.g || {}, ch = g.char || {};
+        return `<tr data-sid="${st.citizen_id}"><td class="stick1 text-center text-slate-500">${esc(st.number || ix + 1)}</td><td class="stick2">${studentCell(st)}</td>
+          ${[1, 2, 3, 4, 5, 6, 7, 8].map(i => `<td class="text-center">${sel(ch[i], `data-c="${i}"`)}</td>`).join('')}
+          <td class="text-center c-sum"></td><td class="text-center !bg-violet-50/40">${sel(g.rtw_score, 'data-rtw')}</td></tr>`; }).join('')}</tbody></table></div></div></div>`;
+  const sum = tr => {
+    const v = $$('[data-c]', tr).map(s => s.value).filter(x => x !== '');
+    $('.c-sum', tr).innerHTML = v.length === 8 ? `<span class="badge bg-brand-100 text-brand-700">${LEVEL_TEXT[String(Math.round(v.reduce((a, b) => a + +b, 0) / 8))]}</span>` : `<span class="text-xs text-slate-400">${v.length}/8</span>`;
+  };
+  $$('#evBody tr').forEach(sum);
+  on($('#evBody'), 'change', 'select', (e, s) => { const tr = s.closest('tr'); dirty.add(tr.dataset.sid); sum(tr); });
+  on(el, 'click', '[data-fill]', (e, b) => { $$('#evBody tr').forEach(tr => { $$('select', tr).forEach(s => { if (s.value === '') s.value = b.dataset.fill; }); dirty.add(tr.dataset.sid); sum(tr); }); toast('เติมเฉพาะช่องที่ยังว่าง', 'info'); });
+  $('#evBack').onclick = () => go('t_home');
+  $('#evGrade').onclick = () => go('t_grade', { id: p.id });
+  if ($('#evSave')) $('#evSave').onclick = async () => {
+    if (!dirty.size) return toast('ไม่มีข้อมูลที่เปลี่ยนแปลง', 'info');
+    const rows = [...dirty].map(sid => { const tr = $(`#evBody tr[data-sid="${sid}"]`), ch = {};
+      $$('[data-c]', tr).forEach(s => ch[s.dataset.c] = s.value); return { citizen_id: sid, char: ch, rtw: $('[data-rtw]', tr).value }; });
+    await run(() => api('saveEvaluation', { assign_id: p.id, rows }));
+    dirty.clear(); toast(`บันทึกผลการประเมิน ${rows.length} คนแล้ว`);
+  };
+};
+
+/* ---------------------------- เช็กชื่อ (รายคาบ / รายวัน) ---------------------------- */
+VIEWS.t_att = async (el, p) => {
+  setTitle('เช็กชื่อเข้าเรียน');
+  const w = await api('myWork', { term_id: S.termId, all: isAdmin() && !!p.all });
+  const sources = [...w.homerooms.map(h => ({ v: 'HR:' + h.hr_id, t: `ประจำชั้น ${h.grade}/${h.room} (เช็กรายวัน)` })),
+    ...w.assignments.map(a => ({ v: a.assign_id, t: `${a.subject.code} ${a.subject.name} · ${a.grade}/${a.room}` }))];
+  if (!sources.length) { el.innerHTML = `<div class="card">${emptyState('ไม่มีรายวิชาหรือห้องประจำชั้นในภาคเรียนนี้')}</div>`; return; }
+  const MAXP = 10, K = ['ม', 'ส', 'ล', 'ป', 'ข'];
+  let A = null, recs = {}, tab = 'check', dirty = false, same = true, sel = [];
+  const isHR = () => $('#atSrc').value.startsWith('HR:');
+  const lastKey = () => 'sgms_per_' + $('#atSrc').value;
+  const loadSel = () => { if (isHR()) return ['1']; try { const v = JSON.parse(store(lastKey()) || '[]'); return v.length ? v : ['1']; } catch (e) { return ['1']; } };
+  S.guard = async () => !dirty || confirmBox('ยังไม่ได้บันทึกการเช็กชื่อ ต้องการออกหรือไม่?', { danger: true, ok: 'ออก' });
+  el.innerHTML = `<div class="space-y-4 fade-in">
+    <div class="card p-3 space-y-3">
+      <div class="grid sm:grid-cols-12 gap-2 items-end">
+        <div class="sm:col-span-7"><label class="label">ห้องเรียน / รายวิชา</label><select id="atSrc" class="input">${opts(sources, p.src || sources[0].v)}</select></div>
+        <div class="sm:col-span-3"><label class="label">วันที่</label><input type="date" id="atDate" class="input" value="${todayISO()}"></div>
+        <div class="sm:col-span-2"><button class="btn w-full" id="atLoad">เปิด</button></div></div>
+      <div id="atPerWrap"><div class="flex flex-wrap items-center gap-2">
+        <span class="label !mb-0">คาบที่เรียนวันนี้ (เลือกได้หลายคาบ ติดกันหรือไม่ติดกันก็ได้)</span>
+        <div class="flex flex-wrap gap-1.5" id="atPers"></div>
+        <button class="btn-ghost !text-xs" id="atPerClear">ล้าง</button></div>
+        <div class="text-xs text-slate-500 mt-1.5" id="atChecked"></div></div>
+    </div>
+    <div class="flex border-b border-slate-200"><button class="tab active" data-tab="check">เช็กชื่อ</button><button class="tab" data-tab="sum">สรุปเวลาเรียน</button><button class="tab" data-tab="hist">ประวัติการเช็ก</button></div>
+    <div id="atBody"></div></div>`;
+  const drawPers = () => {
+    $('#atPerWrap').classList.toggle('hidden', isHR());
+    const checked = A ? A.checked_periods : [];
+    $('#atPers').innerHTML = Array.from({ length: MAXP }, (_, i) => String(i + 1)).map(x => {
+      const on = sel.includes(x), done = checked.includes(x);
+      return `<button class="w-9 h-9 rounded-xl border text-sm font-semibold transition ${on ? 'bg-brand-600 text-white border-brand-600' : done ? 'bg-emerald-50 text-emerald-700 border-emerald-300' : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'}" data-per="${x}" title="${done ? 'เช็กแล้ว' : 'ยังไม่เช็ก'}">${x}</button>`; }).join('');
+    $('#atChecked').innerHTML = A && !isHR() ? (checked.length ? `วันนี้เช็กแล้ว: ${checked.map(c => `<span class="badge bg-emerald-100 text-emerald-700">คาบ ${c}</span>`).join(' ')} · สีเขียว = เช็กแล้ว, สีม่วง = กำลังเลือก` : 'วันนี้ยังไม่ได้เช็กชื่อ') : '';
+  };
+  const load = async () => {
+    if (dirty && !(await confirmBox('ยังไม่ได้บันทึกการเช็กชื่อ ต้องการโหลดใหม่หรือไม่?'))) return;
+    if (!sel.length) sel = loadSel();
+    A = await run(() => api('getAttendance', { assign_id: $('#atSrc').value, date: $('#atDate').value, periods: sel }));
+    sel = A.periods.slice();
+    recs = {};
+    sel.forEach(x => { recs[x] = {}; const r = (A.records_by_period || {})[x]; A.students.forEach(s => recs[x][s.citizen_id] = (r && r[s.citizen_id]) || 'ม'); });
+    // ถ้าข้อมูลเดิมแต่ละคาบต่างกัน ให้เปิดโหมดแยกรายคาบอัตโนมัติ
+    same = sel.length < 2 || A.students.every(s => sel.every(x => recs[x][s.citizen_id] === recs[sel[0]][s.citizen_id]));
+    dirty = false; drawPers(); draw();
+  };
+  const setAll = (sid, v) => { (same ? sel : [sid.per]).forEach(x => recs[x][sid.id] = v); };
+  const counts = per => { const c = { 'ม': 0, 'ส': 0, 'ล': 0, 'ป': 0, 'ข': 0 }; Object.values(recs[per] || {}).forEach(v => c[v]++); return c; };
+  const btns = (sid, per, cur, small) => K.map(k => `<button class="att-btn ${small ? '!min-w-[32px] !h-[30px] !text-xs' : ''} ${cur === k ? 'on ' + ATT[k].c : ''}" data-st="${k}" data-sid="${sid}" data-per="${per}" ${A.locked ? 'disabled' : ''}>${small ? k : ATT[k].t}</button>`).join('');
+  const draw = () => {
+    $$('[data-tab]', el).forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+    const box = $('#atBody'); if (!A) return;
+    if (tab === 'check') {
+      if (!sel.length) { box.innerHTML = `<div class="card">${emptyState('เลือกคาบเรียนก่อน')}</div>`; return; }
+      const multi = sel.length > 1, perLabel = isHR() ? 'เช็กรายวัน' : `คาบ ${sel.join(', ')} (${sel.length} คาบ)`;
+      const done = sel.filter(x => A.checked_periods.includes(x));
+      box.innerHTML = `<div class="card overflow-hidden">
+        <div class="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center gap-2">
+          <div class="flex-1 text-sm min-w-[220px]"><b>${esc(perLabel)}</b> · ${done.length ? `<span class="badge bg-sky-100 text-sky-700">แก้ไขการเช็กเดิม ${done.length === sel.length ? '' : '(บางคาบ)'}</span>` : '<span class="badge bg-slate-100">ยังไม่เช็ก</span>'}
+            <div class="text-xs text-slate-500 mt-1">${sel.map(x => { const c = counts(x); return `${multi ? `คาบ ${x}: ` : ''}${K.map(k => `${ATT[k].t} ${c[k]}`).join(' · ')}`; }).join('<br>')}</div></div>
+          ${multi && !A.locked ? `<label class="flex items-center gap-2 text-sm"><input type="checkbox" id="atSame" ${same ? 'checked' : ''}> ทุกคาบเหมือนกัน</label>` : ''}
+          ${A.locked ? '<span class="badge bg-amber-100 text-amber-700">ล็อกแล้ว</span>' : `<button class="btn-outline btn-sm" id="atAll">มาครบทุกคน</button><button class="btn btn-sm" id="atSave">${icon('check', 'w-4 h-4')}บันทึก ${sel.length > 1 ? sel.length + ' คาบ' : ''}</button>`}</div>
+        ${multi && !same ? `<div class="px-4 py-2 bg-slate-50 text-xs text-slate-500 border-b border-slate-100">โหมดแยกรายคาบ: ม=มา ส=สาย ล=ลา ป=ป่วย ข=ขาด</div>` : ''}
+        <div class="divide-y divide-slate-100">${A.students.map((s, i) => `<div class="flex flex-wrap items-center gap-2 px-4 py-2">
+          <div class="w-8 text-center text-slate-400 text-sm">${esc(s.number || i + 1)}</div><div class="flex-1 min-w-[160px]">${studentCell(s)}</div>
+          ${!multi || same ? `<div class="flex gap-1.5">${btns(s.citizen_id, sel[0], recs[sel[0]][s.citizen_id], false)}</div>`
+            : `<div class="flex flex-wrap gap-3">${sel.map(x => `<div class="flex items-center gap-1"><span class="text-xs font-semibold text-slate-500 w-10">คาบ ${x}</span>${btns(s.citizen_id, x, recs[x][s.citizen_id], true)}</div>`).join('')}</div>`}
+          </div>`).join('') || emptyState('ไม่มีนักเรียนในห้องนี้')}</div></div>`;
+      if ($('#atSame')) $('#atSame').onchange = e => { same = e.target.checked; if (same) sel.slice(1).forEach(x => A.students.forEach(s => recs[x][s.citizen_id] = recs[sel[0]][s.citizen_id])); draw(); };
+      if ($('#atAll')) $('#atAll').onclick = () => { sel.forEach(x => Object.keys(recs[x]).forEach(k => recs[x][k] = 'ม')); dirty = true; draw(); };
+      if ($('#atSave')) $('#atSave').onclick = async () => {
+        if (!isHR()) store(lastKey(), JSON.stringify(sel));
+        A = await run(() => api('saveAttendance', { assign_id: $('#atSrc').value, date: $('#atDate').value, sessions: sel.map(x => ({ period: x, records: recs[x] })) }));
+        dirty = false; drawPers(); toast(isHR() ? 'บันทึกการเช็กชื่อแล้ว' : `บันทึกการเช็กชื่อ ${sel.length} คาบแล้ว`); draw();
+      };
+    } else if (tab === 'sum') {
+      const low = A.students.filter(s => { const x = A.summary[s.citizen_id]; return x && x.total && x.pct < A.pass; });
+      box.innerHTML = `${low.length ? `<div class="rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm px-4 py-3 mb-3 flex items-center gap-2">${icon('alert', 'w-4 h-4')}นักเรียน ${low.length} คนมีเวลาเรียนต่ำกว่าเกณฑ์ ${A.pass}% (เสี่ยงติด มส.)</div>` : ''}
+        <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>ที่</th><th>ชื่อ - นามสกุล</th><th class="text-center">${isHR() ? 'วันที่เช็ก' : 'คาบที่เช็ก'}</th>${K.map(k => `<th class="text-center">${ATT[k].t}</th>`).join('')}<th class="w-48">ร้อยละเวลาเรียน</th></tr></thead><tbody>
+        ${A.students.map((s, i) => { const x = A.summary[s.citizen_id] || { total: 0, c: {} };
+          return `<tr class="${x.total && x.pct < A.pass ? 'bg-rose-50/60' : ''}"><td>${esc(s.number || i + 1)}</td><td>${studentCell(s)}</td><td class="text-center">${x.total}</td>
+          ${K.map(k => `<td class="text-center">${(x.c || {})[k] || 0}</td>`).join('')}<td>${x.total ? progressBar(x.pct, true) : '-'}</td></tr>`; }).join('')}</tbody></table></div>`;
+    } else {
+      const byDate = {}; A.sessions.forEach(s => (byDate[s.date] = byDate[s.date] || []).push(s));
+      box.innerHTML = `<div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>วันที่</th><th>${isHR() ? '' : 'คาบที่เช็ก'}</th><th class="text-center">รวม</th><th></th></tr></thead><tbody>
+        ${Object.keys(byDate).sort().reverse().map(dt => { const ss = byDate[dt].sort((a, b) => +a.period - +b.period);
+          return `<tr><td class="whitespace-nowrap">${thDate(dt)}</td>
+          <td>${isHR() ? '<span class="text-sm text-slate-500">เช็กรายวัน</span>' : ss.map(s => `<span class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 pl-2 pr-1 py-0.5 text-xs mr-1 mb-1">คาบ ${esc(s.period)}${A.locked ? '' : `<button class="text-rose-500 hover:text-rose-700 px-1" data-del="${dt}|${s.period}" title="ลบคาบนี้">×</button>`}</span>`).join('')}</td>
+          <td class="text-center">${ss.length}</td>
+          <td class="text-right"><button class="btn-ghost !text-xs" data-open="${dt}|${ss.map(s => s.period).join(',')}">เปิด</button></td></tr>`; }).join('') || `<tr><td colspan="4">${emptyState('ยังไม่มีประวัติการเช็กชื่อ')}</td></tr>`}</tbody></table></div>`;
+    }
+  };
+  $('#atLoad').onclick = load;
+  $('#atSrc').onchange = () => { sel = loadSel(); load(); };
+  $('#atDate').onchange = load;
+  $('#atPerClear').onclick = () => { if (dirty) return toast('บันทึกหรือโหลดใหม่ก่อนเปลี่ยนคาบ', 'warn'); sel = []; drawPers(); draw(); };
+  on(el, 'click', '[data-per]:not([data-st])', async (e, b) => {
+    if (dirty && !(await confirmBox('ยังไม่ได้บันทึกการเช็กชื่อ ต้องการเปลี่ยนคาบหรือไม่?'))) return;
+    dirty = false;
+    const x = b.dataset.per; sel = sel.includes(x) ? sel.filter(y => y !== x) : [...sel, x].sort((a, c) => +a - +c);
+    if (!sel.length) { drawPers(); draw(); return; }
+    tab = 'check'; load();
+  });
+  on(el, 'click', '[data-tab]', (e, b) => { tab = b.dataset.tab; draw(); });
+  on(el, 'click', '[data-st]', (e, b) => { setAll({ id: b.dataset.sid, per: b.dataset.per }, b.dataset.st); dirty = true; draw(); });
+  on(el, 'click', '[data-open]', (e, b) => { const [d, pr] = b.dataset.open.split('|'); $('#atDate').value = d; sel = pr.split(','); tab = 'check'; dirty = false; load(); });
+  on(el, 'click', '[data-del]', async (e, b) => {
+    const [d, pr] = b.dataset.del.split('|');
+    if (!(await confirmBox(`ลบการเช็กชื่อวันที่ ${thDate(d)} ${isHR() ? '' : 'คาบ ' + pr}?`, { danger: true, ok: 'ลบ' }))) return;
+    A = await run(() => api('deleteAttendance', { assign_id: $('#atSrc').value, date: d, period: pr, periods: sel })); drawPers(); draw();
+  });
+  sel = loadSel();
+  await load();
+};
+
+/* ---------------------------- น้ำหนัก / ส่วนสูง (ครูประจำชั้น) ---------------------------- */
+VIEWS.t_health = async (el, p) => {
+  const d = await api('getHomeroom', { hr_id: p.id });
+  const h = d.homeroom, dis = d.locked ? 'disabled' : '';
+  const dirty = new Set();
+  const fromDmc = id => { const x = d.health[id]; return x && x.updated_by === 'DMC_IMPORT' && (x.weight !== '' || x.height !== ''); };
+  S.guard = async () => !dirty.size || confirmBox('ยังไม่ได้บันทึกน้ำหนัก/ส่วนสูง ต้องการออกหรือไม่?', { danger: true, ok: 'ออก' });
+  setTitle(`น้ำหนักและส่วนสูง · ${h.grade}/${h.room}`);
+  el.innerHTML = `<div class="space-y-4 fade-in">
+    <div class="card p-4 flex flex-wrap items-center gap-3">
+      <button class="btn-ghost !p-2" id="hBack">${icon('home', 'w-4 h-4')}</button>
+      <div class="flex-1 min-w-[200px]"><div class="font-semibold">ชั้น ${esc(h.grade)}/${esc(h.room)} · ${termLabel(d.term)}</div><div class="text-xs text-slate-500">กรอกน้ำหนัก (กก.) และส่วนสูง (ซม.) ระบบคำนวณ BMI และภาวะโภชนาการเบื้องต้นให้อัตโนมัติ · ช่องที่มีป้าย <span class="badge bg-slate-100 text-slate-500">ค่าจาก DMC</span> คือค่าเดิมจากไฟล์ DMC กรอกค่าที่ชั่ง/วัดใหม่ทับได้เลย</div></div>
+      <div><label class="label">วันที่ชั่ง/วัด</label><input type="date" class="input !py-1.5" id="hDate" value="${todayISO()}" ${dis}></div>
+      <button class="btn-outline btn-sm" id="hCsv">${icon('download', 'w-4 h-4')}CSV (DMC)</button>
+      <button class="btn-outline btn-sm" id="hXls">${icon('download', 'w-4 h-4')}Excel (DMC)</button>
+      ${d.locked ? '' : `<button class="btn btn-sm" id="hSave">${icon('check', 'w-4 h-4')}บันทึก</button>`}</div>
+    <div id="hSum" class="grid grid-cols-2 sm:grid-cols-5 gap-2"></div>
+    <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>ที่</th><th>ชื่อ - นามสกุล</th><th>เพศ</th><th>อายุ</th><th class="w-28">น้ำหนัก (กก.)</th><th class="w-28">ส่วนสูง (ซม.)</th><th>BMI</th><th>ภาวะโภชนาการ*</th><th>ที่มา</th></tr></thead>
+      <tbody id="hBody">${d.students.map((s, i) => { const x = d.health[s.citizen_id] || {}; const am = ageMonths(s.birth_date);
+        return `<tr data-sid="${s.citizen_id}"><td>${esc(s.number || i + 1)}</td><td>${studentCell(s)}</td><td>${esc(s.gender)}</td><td class="text-sm">${am != null ? `${Math.floor(am / 12)} ปี ${am % 12} ด.` : '-'}</td>
+          <td><input class="input !py-1 text-center" inputmode="decimal" data-w value="${esc(x.weight || '')}" ${dis}></td><td><input class="input !py-1 text-center" inputmode="decimal" data-h value="${esc(x.height || '')}" ${dis}></td>
+          <td class="c-bmi tabular-nums"></td><td class="c-st"></td><td class="c-src">${fromDmc(s.citizen_id) ? '<span class="badge bg-slate-100 text-slate-500">ค่าจาก DMC</span>' : (x.weight || x.height ? '<span class="badge bg-emerald-50 text-emerald-700">ชั่งใหม่แล้ว</span>' : '')}</td></tr>`; }).join('')}</tbody></table></div>
+    <p class="text-xs text-slate-500">* ภาวะโภชนาการคำนวณจาก BMI ตามอายุและเพศ (ประมาณการตามเกณฑ์ WHO) เพื่อการคัดกรองเบื้องต้นเท่านั้น ผลทางการให้ยึดตามระบบ DMC / เกณฑ์กรมอนามัย · หัวคอลัมน์ไฟล์ส่งออกตรวจสอบได้ที่ค่าคงที่ DMC_HEALTH_HEADERS</p></div>`;
+  const rowCalc = tr => {
+    const s = d.students.find(x => x.citizen_id === tr.dataset.sid), w = parseFloat($('[data-w]', tr).value), ht = parseFloat($('[data-h]', tr).value);
+    const bmi = w > 0 && ht > 0 ? Math.round(w / Math.pow(ht / 100, 2) * 100) / 100 : null, st = bmi ? bmiStatus(s.gender, s.birth_date, bmi, $('#hDate').value) : '';
+    $('.c-bmi', tr).textContent = bmi ? bmi.toFixed(2) : '-';
+    $('.c-st', tr).innerHTML = st ? `<span class="badge ${STATUS_COLOR[st]}">${st}</span>` : '<span class="text-slate-300">-</span>';
+    tr.dataset.status = st; return { w, ht, bmi, st };
+  };
+  const summary = () => {
+    const c = { 'ผอม': 0, 'สมส่วน': 0, 'น้ำหนักเกิน': 0, 'อ้วน': 0 }; let n = 0;
+    $$('#hBody tr').forEach(tr => { if (tr.dataset.status) { c[tr.dataset.status]++; n++; } });
+    const fresh = $$('#hBody tr').filter(tr => tr.dataset.status && (dirty.has(tr.dataset.sid) || !fromDmc(tr.dataset.sid))).length;
+    $('#hSum').innerHTML = `<div class="card p-3 text-center"><div class="text-xl font-bold">${fresh}/${d.students.length}</div><div class="text-xs text-slate-500">ชั่ง/วัดใหม่แล้ว</div></div>` +
+      Object.keys(c).map(k => `<div class="card p-3 text-center"><div class="text-xl font-bold">${c[k]}</div><div class="text-xs"><span class="badge ${STATUS_COLOR[k]}">${k}</span></div></div>`).join('');
+  };
+  $$('#hBody tr').forEach(rowCalc); summary();
+  on($('#hBody'), 'input', 'input', (e, i) => { const tr = i.closest('tr'); rowCalc(tr); dirty.add(tr.dataset.sid);
+    $('.c-src', tr).innerHTML = '<span class="badge bg-amber-100 text-amber-700">ยังไม่บันทึก</span>'; summary(); });
+  $('#hDate').onchange = () => { $$('#hBody tr').forEach(rowCalc); summary(); };
+  $('#hBack').onclick = () => go('t_home');
+  const rows = () => $$('#hBody tr').map(tr => ({ citizen_id: tr.dataset.sid, weight: $('[data-w]', tr).value.trim(), height: $('[data-h]', tr).value.trim(), status: tr.dataset.status || '', measured_date: $('#hDate').value }));
+  if ($('#hSave')) $('#hSave').onclick = async () => {
+    if (!dirty.size) return toast('ไม่มีข้อมูลที่เปลี่ยนแปลง', 'info');
+    const r = rows().filter(x => dirty.has(x.citizen_id));   // บันทึกเฉพาะแถวที่ครูกรอกใหม่ (ค่าจาก DMC ที่ไม่ได้แก้คงไว้ตามเดิม)
+    const bad = r.find(x => (x.weight && (isNaN(x.weight) || +x.weight < 5 || +x.weight > 200)) || (x.height && (isNaN(x.height) || +x.height < 50 || +x.height > 230)));
+    if (bad) return toast('มีค่าน้ำหนัก/ส่วนสูงที่ไม่อยู่ในช่วงที่เป็นไปได้ กรุณาตรวจสอบ', 'err');
+    const nd = await run(() => api('saveHealth', { hr_id: h.hr_id, rows: r }));
+    d.health = nd.health; dirty.clear();
+    $$('#hBody tr').forEach(tr => { const x = d.health[tr.dataset.sid] || {};
+      $('.c-src', tr).innerHTML = fromDmc(tr.dataset.sid) ? '<span class="badge bg-slate-100 text-slate-500">ค่าจาก DMC</span>' : (x.weight || x.height ? '<span class="badge bg-emerald-50 text-emerald-700">ชั่งใหม่แล้ว</span>' : ''); });
+    summary(); toast(`บันทึกน้ำหนักและส่วนสูง ${r.length} คนแล้ว`);
+  };
+  const dmcAoa = () => [DMC_HEALTH_HEADERS, ...d.students.map(s => { const tr = $(`#hBody tr[data-sid="${s.citizen_id}"]`);
+    return dmcHealthRow(s, $('[data-w]', tr).value, $('[data-h]', tr).value, $('#hDate').value); })];
+  $('#hXls').onclick = () => exportXlsx(dmcAoa(), `น้ำหนักส่วนสูง_${h.grade}-${h.room}_${todayISO()}.xlsx`, 'DMC', { textCols: [0, 1] });
+  $('#hCsv').onclick = () => exportCsv(dmcAoa(), `น้ำหนักส่วนสูง_${h.grade}-${h.room}_${todayISO()}.csv`);
+};
+
+/* ---------------------------- กิจกรรมพัฒนาผู้เรียน (ค่าเริ่มต้น = ผ) ---------------------------- */
+VIEWS.t_act = async (el, p) => {
+  const d = await api('getHomeroom', { hr_id: p.id });
+  const h = d.homeroom, R = {};
+  let dirty = false;
+  S.guard = async () => !dirty || confirmBox('ยังไม่ได้บันทึกผลกิจกรรม ต้องการออกหรือไม่?', { danger: true, ok: 'ออก' });
+  d.students.forEach(s => { R[s.citizen_id] = {}; ACTIVITY_LIST.forEach(a => R[s.citizen_id][a] = ((d.activities[s.citizen_id] || {})[a]) || 'ผ'); });
+  setTitle(`กิจกรรมพัฒนาผู้เรียน · ${h.grade}/${h.room}`);
+  const draw = () => {
+    el.innerHTML = `<div class="space-y-4 fade-in">
+      <div class="card p-4 flex flex-wrap items-center gap-3"><button class="btn-ghost !p-2" id="acBack">${icon('home', 'w-4 h-4')}</button>
+        <div class="flex-1 min-w-[200px]"><div class="font-semibold">ชั้น ${esc(h.grade)}/${esc(h.room)} · ${termLabel(d.term)}</div><div class="text-xs text-slate-500">ทุกคนตั้งค่าเริ่มต้นเป็น "ผ่าน (ผ)" อัตโนมัติ — คลิกที่ช่องเพื่อสลับเป็น "ไม่ผ่าน (มผ)" เฉพาะรายที่จำเป็น</div></div>
+        ${d.locked ? '<span class="badge bg-amber-100 text-amber-700">ล็อกแล้ว</span>' : `<button class="btn-outline btn-sm" id="acReset">ตั้ง ผ ทั้งหมด</button><button class="btn btn-sm" id="acSave">${icon('check', 'w-4 h-4')}บันทึก</button>`}</div>
+      <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>ที่</th><th>ชื่อ - นามสกุล</th>${ACTIVITY_LIST.map(a => `<th class="text-center whitespace-normal text-xs">${esc(a)}</th>`).join('')}</tr></thead><tbody>
+      ${d.students.map((s, i) => `<tr><td>${esc(s.number || i + 1)}</td><td>${studentCell(s)}</td>${ACTIVITY_LIST.map(a => { const v = R[s.citizen_id][a];
+        return `<td class="text-center"><button class="badge !px-3 !py-1 ${v === 'ผ' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}" data-sid="${s.citizen_id}" data-a="${esc(a)}" ${d.locked ? 'disabled' : ''}>${v}</button></td>`; }).join('')}</tr>`).join('')}</tbody></table></div></div>`;
+    $('#acBack').onclick = () => go('t_home');
+    if ($('#acReset')) $('#acReset').onclick = () => { Object.values(R).forEach(o => ACTIVITY_LIST.forEach(a => o[a] = 'ผ')); dirty = true; draw(); };
+    if ($('#acSave')) $('#acSave').onclick = async () => {
+      const rows = []; Object.keys(R).forEach(id => ACTIVITY_LIST.forEach(a => rows.push({ citizen_id: id, activity: a, result: R[id][a] })));
+      await run(() => api('saveActivities', { hr_id: h.hr_id, rows })); dirty = false; toast('บันทึกผลกิจกรรมแล้ว');
+    };
+  };
+  on(el, 'click', '[data-a]', (e, b) => { const o = R[b.dataset.sid]; o[b.dataset.a] = o[b.dataset.a] === 'ผ' ? 'มผ' : 'ผ'; dirty = true; draw(); });
+  draw();
+};
+
+/* ---------------------------- ความคิดเห็นของครูประจำชั้น (พิมพ์ลง ปพ.6) ---------------------------- */
+const COMMENT_PHRASES = ['ตั้งใจเรียน', 'มีความรับผิดชอบ', 'ส่งงานตรงเวลา', 'มีน้ำใจช่วยเหลือเพื่อน', 'มีระเบียบวินัย', 'กล้าแสดงออก',
+  'ควรทบทวนบทเรียนสม่ำเสมอ', 'ควรส่งงานให้ครบและตรงเวลา', 'ควรมาเรียนให้สม่ำเสมอ', 'ควรฝึกอ่านเขียนเพิ่มเติม'];
+VIEWS.t_comment = async (el, p) => {
+  const d = await api('getHomeroom', { hr_id: p.id });
+  const h = d.homeroom, dis = d.locked ? 'disabled' : '', MAX = 500;
+  const dirty = new Set();
+  let focusTa = null;
+  S.guard = async () => !dirty.size || confirmBox('ยังไม่ได้บันทึกความคิดเห็น ต้องการออกหรือไม่?', { danger: true, ok: 'ออก' });
+  setTitle(`ความคิดเห็นครูประจำชั้น · ${h.grade}/${h.room}`);
+  el.innerHTML = `<div class="space-y-4 fade-in">
+    <div class="card p-4 flex flex-wrap items-center gap-3">
+      <button class="btn-ghost !p-2" id="cmBack">${icon('home', 'w-4 h-4')}</button>
+      <div class="flex-1 min-w-[200px]"><div class="font-semibold">ชั้น ${esc(h.grade)}/${esc(h.room)} · ${termLabel(d.term)}</div>
+        <div class="text-xs text-slate-500">ข้อความนี้จะพิมพ์ในช่อง "ความคิดเห็นของครูประจำชั้น" ของ ปพ.6 (ไม่เกิน ${MAX} ตัวอักษร)</div></div>
+      <span class="text-sm text-slate-500" id="cmCount"></span>
+      ${d.locked ? '<span class="badge bg-amber-100 text-amber-700">ล็อกแล้ว</span>' : `<button class="btn btn-sm" id="cmSave">${icon('check', 'w-4 h-4')}บันทึก</button>`}</div>
+    ${d.locked ? '' : `<div class="card p-3 sticky top-16 z-10">
+      <div class="text-xs text-slate-500 mb-2">วลีสำเร็จรูป — คลิกช่องของนักเรียนก่อน แล้วกดวลีเพื่อเติมต่อท้าย</div>
+      <div class="flex flex-wrap gap-1.5">${COMMENT_PHRASES.map(x => `<button class="chip hover:bg-brand-50" data-ph="${esc(x)}">${esc(x)}</button>`).join('')}</div></div>`}
+    <div class="card divide-y divide-slate-100">${d.students.map((s, i) => `<div class="p-3 sm:px-4 grid sm:grid-cols-12 gap-2 items-start" data-sid="${s.citizen_id}">
+      <div class="sm:col-span-3 flex gap-2"><span class="w-7 text-slate-400 text-sm pt-0.5">${esc(s.number || i + 1)}</span>${studentCell(s)}</div>
+      <div class="sm:col-span-9"><textarea class="input !py-2 resize-y" rows="2" maxlength="${MAX}" placeholder="พิมพ์ความคิดเห็น..." ${dis}>${esc(d.comments[s.citizen_id] || '')}</textarea>
+        <div class="text-[11px] text-slate-400 text-right" data-len></div></div></div>`).join('') || emptyState('ไม่มีนักเรียนในห้องนี้')}</div></div>`;
+  const upd = () => {
+    const tas = $$('textarea', el);
+    $('#cmCount').textContent = `เขียนแล้ว ${tas.filter(t => t.value.trim()).length}/${tas.length} คน`;
+  };
+  $$('[data-sid]', el).forEach(r => { const t = $('textarea', r); $('[data-len]', r).textContent = `${t.value.length}/${MAX}`; });
+  upd();
+  on(el, 'input', 'textarea', (e, t) => { const r = t.closest('[data-sid]'); dirty.add(r.dataset.sid); $('[data-len]', r).textContent = `${t.value.length}/${MAX}`; upd(); });
+  on(el, 'focusin', 'textarea', (e, t) => { focusTa = t; });
+  on(el, 'mousedown', '[data-ph]', e => e.preventDefault());   // ไม่ให้ช่องข้อความเสียโฟกัส
+  on(el, 'click', '[data-ph]', (e, b) => {
+    if (!focusTa) return toast('คลิกช่องความคิดเห็นของนักเรียนก่อน', 'info');
+    const v = focusTa.value.trim(), add = b.dataset.ph;
+    const next = v ? `${v}${/[\s,]$/.test(v) ? '' : ' '}${add}` : add;
+    if (next.length > MAX) return toast(`ยาวเกิน ${MAX} ตัวอักษร`, 'warn');
+    focusTa.value = next; focusTa.dispatchEvent(new Event('input', { bubbles: true })); focusTa.focus();
+  });
+  $('#cmBack').onclick = () => go('t_home');
+  if ($('#cmSave')) $('#cmSave').onclick = async () => {
+    if (!dirty.size) return toast('ไม่มีข้อมูลที่เปลี่ยนแปลง', 'info');
+    const rows = [...dirty].map(sid => ({ citizen_id: sid, comment: $(`[data-sid="${sid}"] textarea`, el).value }));
+    await run(() => api('saveComments', { hr_id: h.hr_id, rows }));
+    dirty.clear(); toast(`บันทึกความคิดเห็น ${rows.length} คนแล้ว`);
+  };
+};
+
+/* ---------------------------- พิมพ์ ปพ.5 / ปพ.6 ---------------------------- */
+async function printPP5(assignId) {
+  const d = await run(() => api('pp5Data', { assign_id: assignId }), 'กำลังเตรียมเอกสาร ปพ.5...');
+  Print.open(Print.pp5(d), { title: `ปพ.5 · ${d.subject.code} ${d.subject.name} · ${d.assign.grade}/${d.assign.room}`, landscape: d.items.length > 10 });
+}
+async function printPP6(hrId) {
+  const d = await run(() => api('pp6Data', { hr_id: hrId }), 'กำลังรวบรวมผลการเรียนทุกวิชา...');
+  const m = modal({ title: `พิมพ์ ปพ.6 · ชั้น ${esc(d.homeroom.grade)}/${esc(d.homeroom.room)}`, size: 'max-w-3xl', body: `
+    <div class="flex flex-wrap gap-2 mb-3"><button class="btn" id="p6All">${icon('print', 'w-4 h-4')}พิมพ์ทั้งห้อง (${d.reports.length} คน)</button>
+      <button class="btn-outline" id="p6Cmt">${icon('edit', 'w-4 h-4')}เขียนความคิดเห็นครู</button>
+      <button class="btn-outline" id="p6Xls">${icon('download', 'w-4 h-4')}สรุปผลทั้งห้อง (Excel)</button></div>
+    <div class="overflow-x-auto"><table class="tbl"><thead><tr><th>ที่</th><th>ชื่อ - นามสกุล</th><th class="text-center">วิชา</th><th class="text-center">ค้าง/ไม่ผ่าน</th><th class="text-center">GPA</th><th></th></tr></thead><tbody>
+    ${d.reports.map(r => { const miss = r.subjects.filter(s => s.final_grade === '' || ['0', 'ร', 'มส'].includes(String(s.final_grade))).length;
+      return `<tr><td>${esc(r.student.number)}</td><td>${esc(fullName(r.student))}</td><td class="text-center">${r.subjects.length}</td>
+        <td class="text-center ${miss ? 'text-rose-600 font-semibold' : 'text-slate-400'}">${miss || '-'}</td><td class="text-center font-semibold">${r.gpa != null ? Number(r.gpa).toFixed(2) : '-'}</td>
+        <td class="text-right"><button class="btn-ghost !text-xs" data-one="${r.student.citizen_id}">${icon('print', 'w-4 h-4')}พิมพ์</button></td></tr>`; }).join('')}</tbody></table></div>`,
+    footer: '<button class="btn-outline" data-close>ปิด</button>' });
+  const title = `ปพ.6 · ชั้น ${d.homeroom.grade}/${d.homeroom.room}`;
+  $('#p6All').onclick = () => { m.close(); Print.open(Print.pp6(d), { title }); };
+  on(m.el, 'click', '[data-one]', (e, b) => { m.close(); Print.open(Print.pp6(d, b.dataset.one), { title }); });
+  $('#p6Cmt').onclick = () => { m.close(); go('t_comment', { id: hrId }); };
+  $('#p6Xls').onclick = () => {
+    const codes = []; d.reports.forEach(r => r.subjects.forEach(s => { if (!codes.includes(s.code)) codes.push(s.code); }));
+    exportXlsx([['เลขที่', 'เลขประจำตัว', 'ชื่อ-นามสกุล', ...codes, 'GPA', 'คุณลักษณะ', 'อ่านคิดฯ', ...ACTIVITY_LIST],
+      ...d.reports.map(r => [r.student.number, r.student.student_code, fullName(r.student), ...codes.map(c => { const s = r.subjects.find(x => x.code === c); return s ? s.final_grade : ''; }),
+        r.gpa != null ? r.gpa : '', r.char_level, r.rtw_level, ...ACTIVITY_LIST.map(a => r.activities[a])])], `สรุปผล_${d.homeroom.grade}-${d.homeroom.room}.xlsx`, 'สรุปผล');
+  };
+}
+
+MODS.Teacher = true;   /* บรรทัดนี้ต้องอยู่ท้ายไฟล์เสมอ — ใช้ตรวจว่าวางโค้ดไฟล์นี้ครบ */
+</script>

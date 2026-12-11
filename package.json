@@ -1,0 +1,9 @@
+{
+  "name": "school-grading-system",
+  "private": true,
+  "description": "ระบบสารสนเทศงานทะเบียนและวัดผล (Google Apps Script + Google Sheets + GitHub Pages)",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs"
+  }
+}
